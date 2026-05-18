@@ -10,9 +10,12 @@ Header: X-MEXC-APIKEY
 
 import hashlib
 import hmac
+import logging
 import time
 import os
 import requests
+
+log = logging.getLogger(__name__)
 from typing import Optional
 from urllib.parse import urlencode
 
