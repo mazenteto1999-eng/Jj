@@ -90,7 +90,7 @@ async def _on_startup(application) -> None:
         f"❌ فشلت:   `{failed}`\n"
         f"─────────────────────────\n"
         f"📡 الحالة: {status}\n"
-        f"اكتب /menu للقائمة الرئيسية.\n"
+        f"اكتب /menu للقائمة الرئيسية.\n",
         application=application,
     )
     logger.info("Startup complete. Grids=%d", recovered)
