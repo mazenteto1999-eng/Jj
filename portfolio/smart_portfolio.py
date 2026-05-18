@@ -789,9 +789,15 @@ def check_sl_tp(client: MEXCClient, cfg: dict) -> list[dict]:
             if not paper:
                 try:
                     balance = client.get_asset_balance(sym)
-                    if balance > 0:
+                    value_usdt = balance * current_price
+                    if balance > 0 and value_usdt >= 2.0:
                         resp = client.place_market_sell(f"{sym}USDT", balance)
                         log.info("%s sell OK: %s", action, resp)
+                    elif balance > 0:
+                        log.warning(
+                            "%s %s: value %.4f USDT below 2$ minimum — skipping sell",
+                            action, sym, value_usdt,
+                        )
                 except Exception as e:
                     log.error("%s sell failed for %s: %s", action, sym, e)
             triggered.append({
@@ -824,7 +830,15 @@ def terminate(client: MEXCClient, cfg: dict) -> None:
                 continue
             balance = client.get_asset_balance(sym)
             if balance > 0:
-                log.info("%sSelling %.8f %s", "[PAPER] " if paper else "", balance, sym)
+                try:
+                    price = client.get_price(f"{sym}USDT")
+                    value_usdt = balance * price
+                except Exception:
+                    value_usdt = 0.0
+                if value_usdt < 2.0:
+                    log.warning("terminate: %s value %.4f USDT below 2$ minimum — skipping", sym, value_usdt)
+                    continue
+                log.info("%sSelling %.8f %s (~%.2f$)", "[PAPER] " if paper else "", balance, sym, value_usdt)
                 if paper:
                     continue
                 try:
