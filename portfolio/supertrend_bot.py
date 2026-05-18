@@ -260,7 +260,7 @@ def execute_signal(
         if signal == "BUY":
             usdt_balance = client.get_asset_balance("USDT")
             spend = min(capital_usdt, usdt_balance)
-            if spend < 1.0:
+            if spend < 2.0:
                 result["error"] = f"رصيد USDT غير كافٍ ({usdt_balance:.2f})"
                 return result
             result["usdt"] = spend
