@@ -831,14 +831,31 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             )
 
         elif act == "sell":
-            ctx.user_data["state"]      = "await_sell_amount"
-            ctx.user_data["trade_pid"]  = pid
-            ctx.user_data["trade_sym"]  = sym
-            await _edit(
-                query,
-                f"🔴 *بيع `{sym}`*\n\nأرسل الكمية:\nمثال: `0.001`",
-                _kb_back(f"paction:sell:{pid}"),
-            )
+            await _edit(query, f"⏳ جاري بيع كامل رصيد `{sym}`...", _kb_back(f"portfolio:{pid}"))
+            try:
+                balances = _get_balances_fn()
+                bal = balances.get(sym.upper(), 0.0)
+                if bal <= 0:
+                    await _edit(
+                        query,
+                        f"⚠️ لا يوجد رصيد من `{sym}`.",
+                        _kb_portfolio_detail(pid, _is_running_fn(pid)),
+                    )
+                    return
+                result = _sell_fn(f"{sym}USDT", bal)
+                await _edit(
+                    query,
+                    f"✅ *تم بيع كامل رصيد `{sym}`*\n"
+                    f"الكمية: `{bal}`\n"
+                    f"Order ID: `{result.get('orderId', '—')}`",
+                    _kb_portfolio_detail(pid, _is_running_fn(pid)),
+                )
+            except Exception as e:
+                await _edit(
+                    query,
+                    f"❌ فشل البيع: `{e}`",
+                    _kb_portfolio_detail(pid, _is_running_fn(pid)),
+                )
 
         elif act == "remove":
             ctx.user_data["state"]         = "confirm_remove"
