@@ -482,10 +482,10 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
             "action":     "SKIP",
         }
 
-        # MEXC minimum order is 5 USDT — skip anything smaller to avoid 400 errors.
-        if diff > 5.0:    # زيادة أكبر من 5$ → بيع
+        # Skip orders smaller than $2 to avoid MEXC 400 errors on tiny amounts.
+        if diff > 2.0:    # زيادة أكبر من 2$ → بيع
             sells.append({"sym": sym, "diff": diff, "price": actuals[sym]["price"], "entry": entry})
-        elif diff < -5.0: # ناقص أكبر من 5$ → شراء (الحد الأدنى MEXC = 5$)
+        elif diff < -2.0: # ناقص أكبر من 2$ → شراء (الحد الأدنى = 2$)
             buys.append({"sym": sym, "diff": abs(diff), "entry": entry})
         else:
             details.append(entry)
@@ -549,7 +549,7 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
             if spend > usdt_remaining:
                 spend = round(usdt_remaining, 2)
 
-        if spend < 5.0:
+        if spend < 2.0:
             entry["action"] = "SKIP_MIN"
             details.append(entry)
             continue
