@@ -843,11 +843,27 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                     )
                     return
                 result = _sell_fn(f"{sym}USDT", bal)
+                # Remove the sold currency from portfolio config and rebalance allocations
+                cfg = _get_portfolio_fn(pid)
+                if cfg:
+                    assets = [a for a in cfg.get("portfolio", {}).get("assets", []) if a["symbol"].upper() != sym.upper()]
+                    if assets:
+                        pct = round(100 / len(assets), 4)
+                        for a in assets:
+                            a["allocation_pct"] = pct
+                        diff = round(100 - sum(a["allocation_pct"] for a in assets), 4)
+                        assets[-1]["allocation_pct"] = round(assets[-1]["allocation_pct"] + diff, 4)
+                    cfg["portfolio"]["assets"] = assets
+                    _update_portfolio_fn(pid, cfg)
+                asset_lines = "\n".join(f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in (cfg["portfolio"]["assets"] if cfg else []))
                 await _edit(
                     query,
-                    f"✅ *تم بيع كامل رصيد `{sym}`*\n"
+                    f"✅ *تم بيع كامل رصيد `{sym}` وحذفها من المحفظة*\n"
                     f"الكمية: `{bal}`\n"
-                    f"Order ID: `{result.get('orderId', '—')}`",
+                    f"Order ID: `{result.get('orderId', '—')}`\n\n"
+                    f"*النسب الجديدة:*\n{asset_lines}" if asset_lines else
+                    f"✅ *تم بيع كامل رصيد `{sym}` وحذفها من المحفظة*\n"
+                    f"الكمية: `{bal}`\nOrder ID: `{result.get('orderId', '—')}`",
                     _kb_portfolio_detail(pid, _is_running_fn(pid)),
                 )
             except Exception as e:
