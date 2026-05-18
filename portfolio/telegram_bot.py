@@ -112,6 +112,10 @@ def _kb_portfolio_detail(pid: int, running: bool) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🔁 استبدال عملة", callback_data=f"paction:replace:{pid}"),
         ],
         [
+            InlineKeyboardButton("➕ إضافة عملة",   callback_data=f"paction:add_asset:{pid}"),
+            InlineKeyboardButton("💰 بيع عملة",           callback_data=f"paction:sell_pick:{pid}"),
+        ],
+        [
             InlineKeyboardButton("💼 رصيد المحفظة", callback_data=f"paction:balance:{pid}"),
             InlineKeyboardButton("⚙️ الإعدادات",    callback_data=f"psettings:menu:{pid}"),
         ],
@@ -421,6 +425,8 @@ def _build_home() -> tuple[str, InlineKeyboardMarkup]:
              InlineKeyboardButton("🔴 بيع",             callback_data=f"paction:sell:{pid}")],
             [InlineKeyboardButton("🗑️ حذف عملة",       callback_data=f"paction:remove:{pid}"),
              InlineKeyboardButton("🔁 استبدال عملة",    callback_data=f"paction:replace:{pid}")],
+            [InlineKeyboardButton("➕ إضافة عملة",      callback_data=f"paction:add_asset:{pid}"),
+             InlineKeyboardButton("💰 بيع عملة",              callback_data=f"paction:sell_pick:{pid}")],
             [InlineKeyboardButton("💼 رصيد المحفظة",   callback_data=f"paction:balance:{pid}"),
              InlineKeyboardButton("⚙️ الإعدادات",       callback_data=f"psettings:menu:{pid}")],
             [InlineKeyboardButton("➕ محفظة جديدة",    callback_data="action:create_bot"),
@@ -804,6 +810,15 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                 query,
                 "🔁 *استبدال عملة — اختر العملة التي تريد استبدالها:*",
                 _kb_asset_pick(assets, "replace", pid),
+            )
+
+        elif action == "add_asset":
+            ctx.user_data["state"]     = "await_add_symbol"
+            ctx.user_data["trade_pid"] = pid
+            await _edit(
+                query,
+                "➕ *إضافة عملة جديدة للمحفظة*\n\nأرسل رمز العملة:\nمثال: `ADA`",
+                _kb_back(f"portfolio:{pid}"),
             )
 
         elif action == "balance":
@@ -1675,6 +1690,43 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         ctx.user_data.clear()
 
     # ── Replace: new symbol ────────────────────────────────────────────────────
+    elif state == "await_add_symbol":
+        new_sym = text.upper().strip()
+        pid     = ctx.user_data.get("trade_pid")
+        if not new_sym.isalpha():
+            await _reply(update, "⚠️ أرسل رمز عملة صحيح (مثال: `ADA`).", _kb_cancel())
+            return
+        cfg = _get_portfolio_fn(pid)
+        if not cfg:
+            await _reply(update, "❌ المحفظة غير موجودة.", _kb_main())
+            ctx.user_data.clear()
+            return
+        assets = cfg.get("portfolio", {}).get("assets", [])
+        existing = [a["symbol"].upper() for a in assets]
+        if new_sym in existing:
+            await _reply(update, f"⚠️ `{new_sym}` موجودة بالفعل في المحفظة.", _kb_cancel())
+            return
+        assets.append({"symbol": new_sym, "allocation_pct": 0.0})
+        pct = round(100 / len(assets), 4)
+        for a in assets:
+            a["allocation_pct"] = pct
+        diff = round(100 - sum(a["allocation_pct"] for a in assets), 4)
+        assets[-1]["allocation_pct"] = round(assets[-1]["allocation_pct"] + diff, 4)
+        cfg["portfolio"]["assets"] = assets
+        try:
+            _update_portfolio_fn(pid, cfg)
+            asset_lines = "\n".join(
+                f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in assets
+            )
+            await _reply(
+                update,
+                f"✅ *تمت إضافة `{new_sym}` وإعادة توزيع النسب:*\n\n{asset_lines}",
+                _kb_main(),
+            )
+        except Exception as e:
+            await _reply(update, f"❌ فشلت الإضافة: `{e}`", _kb_main())
+        ctx.user_data.clear()
+
     elif state == "await_replace_new":
         new_sym = text.upper().strip()
         pid     = ctx.user_data.get("trade_pid")
