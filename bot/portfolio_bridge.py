@@ -92,9 +92,31 @@ def _init_portfolio(app: Application) -> None:
 
         _ptb._start_fn            = start_portfolio_loop
         _ptb._stop_fn             = stop_portfolio_loop
-        _ptb._rebalance_fn        = lambda pid: execute_rebalance(
-            PortfolioMEXCClient(), get_portfolio(pid) or {}, portfolio_id=pid
-        )
+        def _do_rebalance(pid: int) -> list:
+            client = PortfolioMEXCClient()
+            cfg    = get_portfolio(pid) or {}
+            # If budget is 0 (user chose "all balances"), compute live portfolio value
+            if not cfg.get("portfolio", {}).get("total_usdt"):
+                try:
+                    balances  = client.get_all_balances()
+                    total_val = balances.get("USDT", 0.0)
+                    for a in cfg.get("portfolio", {}).get("assets", []):
+                        sym = a["symbol"]
+                        if sym != "USDT":
+                            bal = balances.get(sym.upper(), 0.0)
+                            if bal > 0:
+                                try:
+                                    price      = client.get_price(f"{sym}USDT")
+                                    total_val += bal * price
+                                except Exception:
+                                    pass
+                    if total_val > 0:
+                        cfg.setdefault("portfolio", {})["total_usdt"] = round(total_val, 2)
+                except Exception:
+                    pass
+            return execute_rebalance(client, cfg, portfolio_id=pid, buy_enabled=True)
+
+        _ptb._rebalance_fn = _do_rebalance
         _ptb._list_portfolios     = list_portfolios
         _ptb._is_running_fn       = is_portfolio_running
         _ptb._get_portfolio_fn    = get_portfolio
