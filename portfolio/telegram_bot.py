@@ -405,12 +405,6 @@ def _build_home() -> tuple[str, InlineKeyboardMarkup]:
         name    = p.get("name", f"محفظة {pid}")
         status  = "🟢 تعمل" if running else "⚫ موقوفة"
 
-        service_btn = (
-            InlineKeyboardButton("🔴 بيع + إيقاف", callback_data=f"paction:sell_stop:{pid}")
-            if running else
-            InlineKeyboardButton("🟢 شراء + تشغيل", callback_data=f"paction:buy_start:{pid}")
-        )
-
         text = (
             "┌─────────────────────────┐\n"
             "│  💼  *Portfolio Bot*    │\n"
@@ -418,22 +412,13 @@ def _build_home() -> tuple[str, InlineKeyboardMarkup]:
             f"📁 *{name}*\n"
             f"📡 الحالة: {status}"
         )
-        kb = InlineKeyboardMarkup([
-            [service_btn,
-             InlineKeyboardButton("🔄 إعادة توازن",   callback_data=f"paction:rebalance:{pid}")],
-            [InlineKeyboardButton("🟢 شراء",           callback_data=f"paction:buy:{pid}"),
-             InlineKeyboardButton("🔴 بيع",             callback_data=f"paction:sell:{pid}")],
-            [InlineKeyboardButton("🗑️ حذف عملة",       callback_data=f"paction:remove:{pid}"),
-             InlineKeyboardButton("🔁 استبدال عملة",    callback_data=f"paction:replace:{pid}")],
-            [InlineKeyboardButton("➕ إضافة عملة",      callback_data=f"paction:add_asset:{pid}"),
-             InlineKeyboardButton("💰 بيع عملة",              callback_data=f"paction:sell_pick:{pid}")],
-            [InlineKeyboardButton("💼 رصيد المحفظة",   callback_data=f"paction:balance:{pid}"),
-             InlineKeyboardButton("⚙️ الإعدادات",       callback_data=f"psettings:menu:{pid}")],
+        detail_kb = _kb_portfolio_detail(pid, running)
+        rows = list(detail_kb.inline_keyboard[:-1]) + [
             [InlineKeyboardButton("➕ محفظة جديدة",    callback_data="action:create_bot"),
              InlineKeyboardButton("💰 الرصيد العام",   callback_data="action:balance_all")],
             [InlineKeyboardButton("🔙 رجوع للقائمة الرئيسية", callback_data="menu:back")],
-        ])
-        return text, kb
+        ]
+        return text, InlineKeyboardMarkup(rows)
 
     # Many portfolios
     running_count = sum(1 for p in portfolios if p["running"])
