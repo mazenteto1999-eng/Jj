@@ -82,8 +82,6 @@ def _kb_main() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🚀 شبكة جديدة",            callback_data="menu:grid"),
          InlineKeyboardButton("📊 إدارة الشبكات",          callback_data="menu:manage")],
-        [InlineKeyboardButton("🔄 ترقية الشبكات",          callback_data="settings_upgradeall"),
-         InlineKeyboardButton("❓ مساعدة",                  callback_data="help:main")],
         [InlineKeyboardButton("⚡ SmartScalp",             callback_data="ss:menu"),
          InlineKeyboardButton("💼 المحافظ الذكية",          callback_data="portfolio:home")],
     ])
