@@ -188,7 +188,14 @@ class GridEngine:
         num_grids: int = MAX_ORDERS_PER_SIDE,
         upper_pct: float = 3.0,
         lower_pct: float = 3.0,
+        skip_orders: bool = False,
     ) -> GridState:
+        """Start (or recover) a grid.
+
+        skip_orders=True: restore state from DB without placing new orders.
+        Used on startup recovery so that the subsequent upgrade_grid() call
+        can re-center at the current price without placing two sets of orders.
+        """
         if symbol in self._grids and self._grids[symbol].running:
             raise ValueError(f"Grid already running for {symbol}")
 
@@ -219,9 +226,11 @@ class GridEngine:
         })
         state.grid_id = grid_id
 
-        await self._place_initial_orders(state, price)
-        # Persist the initial market-buy position (held_qty, avg_buy_price) to DB
-        await self._sync_pnl(state)
+        if not skip_orders:
+            await self._place_initial_orders(state, price)
+            # Persist the initial market-buy position (held_qty, avg_buy_price) to DB
+            await self._sync_pnl(state)
+
         self._tasks[symbol] = asyncio.create_task(self._run_loop(state))
 
         logger.info(
