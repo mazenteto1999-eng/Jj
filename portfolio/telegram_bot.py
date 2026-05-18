@@ -831,22 +831,27 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             )
 
         elif act == "sell":
-            await _edit(query, f"⏳ جاري بيع كامل رصيد `{sym}`...", _kb_back(f"portfolio:{pid}"))
+            await _edit(query, f"⏳ جاري حذف `{sym}` من المحفظة...", _kb_back(f"portfolio:{pid}"))
             try:
-                balances = _get_balances_fn()
-                bal = balances.get(sym.upper(), 0.0)
-                if bal <= 0:
-                    await _edit(
-                        query,
-                        f"⚠️ لا يوجد رصيد من `{sym}`.",
-                        _kb_portfolio_detail(pid, _is_running_fn(pid)),
-                    )
-                    return
-                result = _sell_fn(f"{sym}USDT", bal)
-                # Remove the sold currency from portfolio config and rebalance allocations
+                # Try to sell if there is a balance
+                sell_msg = ""
+                try:
+                    balances = _get_balances_fn()
+                    bal = balances.get(sym.upper(), 0.0)
+                    if bal > 0:
+                        result  = _sell_fn(f"{sym}USDT", bal)
+                        sell_msg = (
+                            f"🔴 بيع: `{bal}` من `{sym}`\n"
+                            f"Order ID: `{result.get('orderId', '—')}`\n\n"
+                        )
+                except Exception as se:
+                    sell_msg = f"⚠️ تعذّر البيع: `{se}`\n\n"
+
+                # Always remove currency from portfolio config
                 cfg = _get_portfolio_fn(pid)
                 if cfg:
-                    assets = [a for a in cfg.get("portfolio", {}).get("assets", []) if a["symbol"].upper() != sym.upper()]
+                    assets = [a for a in cfg.get("portfolio", {}).get("assets", [])
+                              if a["symbol"].upper() != sym.upper()]
                     if assets:
                         pct = round(100 / len(assets), 4)
                         for a in assets:
@@ -855,21 +860,23 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                         assets[-1]["allocation_pct"] = round(assets[-1]["allocation_pct"] + diff, 4)
                     cfg["portfolio"]["assets"] = assets
                     _update_portfolio_fn(pid, cfg)
-                asset_lines = "\n".join(f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in (cfg["portfolio"]["assets"] if cfg else []))
+                    asset_lines = "\n".join(
+                        f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in assets
+                    )
+                    new_alloc = f"*النسب الجديدة:*\n{asset_lines}" if asset_lines else "المحفظة فارغة الآن."
+                else:
+                    new_alloc = ""
+
                 await _edit(
                     query,
-                    f"✅ *تم بيع كامل رصيد `{sym}` وحذفها من المحفظة*\n"
-                    f"الكمية: `{bal}`\n"
-                    f"Order ID: `{result.get('orderId', '—')}`\n\n"
-                    f"*النسب الجديدة:*\n{asset_lines}" if asset_lines else
-                    f"✅ *تم بيع كامل رصيد `{sym}` وحذفها من المحفظة*\n"
-                    f"الكمية: `{bal}`\nOrder ID: `{result.get('orderId', '—')}`",
+                    f"✅ *تم حذف `{sym}` من المحفظة*\n\n"
+                    f"{sell_msg}{new_alloc}",
                     _kb_portfolio_detail(pid, _is_running_fn(pid)),
                 )
             except Exception as e:
                 await _edit(
                     query,
-                    f"❌ فشل البيع: `{e}`",
+                    f"❌ فشل الحذف: `{e}`",
                     _kb_portfolio_detail(pid, _is_running_fn(pid)),
                 )
 
