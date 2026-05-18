@@ -441,7 +441,10 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
     free_usdt = all_balances.get("USDT", 0.0)
 
     # Effective total = what we actually have, but never more than the budget.
-    effective_total = min(assets_value + free_usdt, budget_usdt)
+    # When budget_usdt is 0 ("all balances" mode), use the full portfolio value
+    # with no cap — min(X, 0) would always return 0 and break rebalancing.
+    live_total = assets_value + free_usdt
+    effective_total = live_total if budget_usdt <= 0 else min(live_total, budget_usdt)
     log.info(
         "assets_value=%.2f$ free_usdt=%.2f$ budget=%.2f$ → effective_total=%.2f$",
         assets_value, free_usdt, budget_usdt, effective_total,
@@ -525,7 +528,9 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
         try:
             usdt_remaining = client.get_asset_balance("USDT")
             # Never spend more than the budget allows.
-            usdt_remaining = min(usdt_remaining, budget_usdt)
+            # When budget_usdt is 0 ("all balances" mode), skip the cap.
+            if budget_usdt > 0:
+                usdt_remaining = min(usdt_remaining, budget_usdt)
             log.info("USDT available for buys: %.2f", usdt_remaining)
         except Exception as e:
             log.warning("Could not fetch USDT: %s", e)
@@ -667,7 +672,10 @@ def needs_rebalance_proportional(client: MEXCClient, cfg: dict,
 
     free_usdt = all_balances.get("USDT", 0.0)
 
-    effective_total = min(assets_value + free_usdt, budget_usdt)
+    # When budget_usdt is 0 ("all balances" mode), use the full portfolio value
+    # with no cap — min(X, 0) would always return 0 and skip rebalancing.
+    live_total = assets_value + free_usdt
+    effective_total = live_total if budget_usdt <= 0 else min(live_total, budget_usdt)
 
     if effective_total <= 0:
         log.info("Effective total is 0 — skipping deviation check.")
