@@ -65,13 +65,32 @@ async def _on_startup(application) -> None:
         for row in active:
             symbol = row["symbol"]
             try:
-                await engine.start(
+                # skip_orders=True: don't place initial orders yet.
+                # _upgrade_existing_grids() below will cancel any stale orders
+                # from before the restart and rebuild the grid at the current
+                # price — this avoids placing two full sets of limit orders.
+                state = await engine.start(
                     symbol=symbol,
                     total_investment=float(row["total_investment"]),
                     risk=row["risk_level"],
                     num_grids=int(row["grid_count"]) // 2,
                     upper_pct=float(row.get("upper_pct") or 3.0),
                     lower_pct=float(row.get("lower_pct") or 3.0),
+                    skip_orders=True,
+                )
+                # Restore accumulated P&L history from the DB so that profit
+                # reports are correct after a restart (engine.start() resets
+                # these to 0 / current price by default).
+                db_avg = float(row.get("avg_buy_price") or 0.0)
+                if db_avg > 0:
+                    state.avg_buy_price = db_avg
+                state.held_qty     = float(row.get("held_qty")     or 0.0)
+                state.realized_pnl = float(row.get("realized_pnl") or 0.0)
+                state.sell_count   = int(row.get("sell_count")     or 0)
+                logger.info(
+                    "Restored P&L for %s: avg_buy=%.4f held=%.6f realized=%.4f sells=%d",
+                    symbol, state.avg_buy_price, state.held_qty,
+                    state.realized_pnl, state.sell_count,
                 )
                 recovered += 1
             except Exception as exc:
