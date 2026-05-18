@@ -405,6 +405,12 @@ def _build_home() -> tuple[str, InlineKeyboardMarkup]:
         name    = p.get("name", f"محفظة {pid}")
         status  = "🟢 تعمل" if running else "⚫ موقوفة"
 
+        service_btn = (
+            InlineKeyboardButton("🔴 بيع + إيقاف", callback_data=f"paction:sell_stop:{pid}")
+            if running else
+            InlineKeyboardButton("🟢 شراء + تشغيل", callback_data=f"paction:buy_start:{pid}")
+        )
+
         text = (
             "┌─────────────────────────┐\n"
             "│  💼  *Portfolio Bot*    │\n"
@@ -412,13 +418,22 @@ def _build_home() -> tuple[str, InlineKeyboardMarkup]:
             f"📁 *{name}*\n"
             f"📡 الحالة: {status}"
         )
-        detail_kb = _kb_portfolio_detail(pid, running)
-        rows = list(detail_kb.inline_keyboard[:-1]) + [
+        kb = InlineKeyboardMarkup([
+            [service_btn,
+             InlineKeyboardButton("🔄 إعادة توازن",   callback_data=f"paction:rebalance:{pid}")],
+            [InlineKeyboardButton("🟢 شراء",           callback_data=f"paction:buy:{pid}"),
+             InlineKeyboardButton("🔴 بيع",             callback_data=f"paction:sell:{pid}")],
+            [InlineKeyboardButton("🗑️ حذف عملة",       callback_data=f"paction:remove:{pid}"),
+             InlineKeyboardButton("🔁 استبدال عملة",    callback_data=f"paction:replace:{pid}")],
+            [InlineKeyboardButton("➕ إضافة عملة",      callback_data=f"paction:add_asset:{pid}"),
+             InlineKeyboardButton("💰 بيع عملة",              callback_data=f"paction:sell_pick:{pid}")],
+            [InlineKeyboardButton("💼 رصيد المحفظة",   callback_data=f"paction:balance:{pid}"),
+             InlineKeyboardButton("⚙️ الإعدادات",       callback_data=f"psettings:menu:{pid}")],
             [InlineKeyboardButton("➕ محفظة جديدة",    callback_data="action:create_bot"),
              InlineKeyboardButton("💰 الرصيد العام",   callback_data="action:balance_all")],
             [InlineKeyboardButton("🔙 رجوع للقائمة الرئيسية", callback_data="menu:back")],
-        ]
-        return text, InlineKeyboardMarkup(rows)
+        ])
+        return text, kb
 
     # Many portfolios
     running_count = sum(1 for p in portfolios if p["running"])
@@ -1703,11 +1718,40 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             asset_lines = "\n".join(
                 f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in assets
             )
+            # Inform user and execute rebalance to actually buy the new coin
             await _reply(
                 update,
-                f"✅ *تمت إضافة `{new_sym}` وإعادة توزيع النسب:*\n\n{asset_lines}",
-                _kb_main(),
+                f"✅ *تمت إضافة `{new_sym}` وإعادة توزيع النسب:*\n\n{asset_lines}\n\n"
+                "⏳ *جاري تنفيذ صفقات التوازن...*",
             )
+            try:
+                result = _rebalance_fn(pid)
+                trades = [r for r in result if r.get("action") in ("BUY", "SELL")]
+                if trades:
+                    trade_lines = ["✅ *تمت إعادة التوازن:*\n"]
+                    for r in trades:
+                        icon = "🟢" if r["action"] == "BUY" else "🔴"
+                        trade_lines.append(
+                            f"{icon} `{r['symbol']}` `{r.get('diff_usdt', 0):+.2f}$`"
+                        )
+                    await _reply(
+                        update,
+                        "\n".join(trade_lines),
+                        _kb_portfolio_detail(pid, _is_running_fn(pid)),
+                    )
+                else:
+                    await _reply(
+                        update,
+                        "ℹ️ لا توجد صفقات مطلوبة — المحفظة متوازنة بالفعل.",
+                        _kb_portfolio_detail(pid, _is_running_fn(pid)),
+                    )
+            except Exception as re:
+                await _reply(
+                    update,
+                    f"⚠️ *تم حفظ العملة لكن فشل التوازن التلقائي:*\n`{re}`\n\n"
+                    "يمكنك تشغيل إعادة التوازن يدوياً من قائمة المحفظة.",
+                    _kb_portfolio_detail(pid, _is_running_fn(pid)),
+                )
         except Exception as e:
             await _reply(update, f"❌ فشلت الإضافة: `{e}`", _kb_main())
         ctx.user_data.clear()
