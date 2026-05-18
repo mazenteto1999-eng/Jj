@@ -1719,6 +1719,7 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
     # ── Replace: new symbol ────────────────────────────────────────────────────
     elif state == "await_add_symbol":
+        import asyncio as _asyncio
         new_sym = text.upper().strip()
         pid     = ctx.user_data.get("trade_pid")
         if not new_sym.isalpha():
@@ -1734,55 +1735,88 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         if new_sym in existing:
             await _reply(update, f"⚠️ `{new_sym}` موجودة بالفعل في المحفظة.", _kb_cancel())
             return
-        assets.append({"symbol": new_sym, "allocation_pct": 0.0})
-        pct = round(100 / len(assets), 4)
+
+        # ── حساب النسب الجديدة ──────────────────────────────────────────
+        n   = len(assets) + 1          # العدد الكلي بعد الإضافة
+        pct = round(100 / n, 4)
         for a in assets:
             a["allocation_pct"] = pct
+        assets.append({"symbol": new_sym, "allocation_pct": pct})
         diff = round(100 - sum(a["allocation_pct"] for a in assets), 4)
         assets[-1]["allocation_pct"] = round(assets[-1]["allocation_pct"] + diff, 4)
         cfg["portfolio"]["assets"] = assets
+        _update_portfolio_fn(pid, cfg)
+
+        asset_lines = "\n".join(
+            f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in assets
+        )
+        await _reply(
+            update,
+            f"✅ *تمت إضافة `{new_sym}` وإعادة توزيع النسب:*\n\n{asset_lines}\n\n"
+            "⏳ *جاري تنفيذ الصفقات...*",
+        )
+
+        # ── بيع نسبة 1/n من كل عملة موجودة لتمويل الشراء ──────────────
+        sell_lines, sell_errors = [], []
         try:
-            _update_portfolio_fn(pid, cfg)
-            asset_lines = "\n".join(
-                f"  • `{a['symbol']}` — `{a['allocation_pct']}%`" for a in assets
-            )
-            # Inform user and execute rebalance to actually buy the new coin
-            await _reply(
-                update,
-                f"✅ *تمت إضافة `{new_sym}` وإعادة توزيع النسب:*\n\n{asset_lines}\n\n"
-                "⏳ *جاري تنفيذ صفقات التوازن...*",
-            )
-            try:
-                result = _rebalance_fn(pid)
-                trades = [r for r in result if r.get("action") in ("BUY", "SELL")]
-                if trades:
-                    trade_lines = ["✅ *تمت إعادة التوازن:*\n"]
-                    for r in trades:
-                        icon = "🟢" if r["action"] == "BUY" else "🔴"
-                        trade_lines.append(
-                            f"{icon} `{r['symbol']}` `{r.get('diff_usdt', 0):+.2f}$`"
-                        )
-                    await _reply(
-                        update,
-                        "\n".join(trade_lines),
-                        _kb_portfolio_detail(pid, _is_running_fn(pid)),
+            balances    = _get_balances_fn()
+            usdt_before = balances.get("USDT", 0.0)
+
+            for a in assets:
+                sym = a["symbol"]
+                if sym == new_sym or sym == "USDT":
+                    continue
+                bal      = balances.get(sym.upper(), 0.0)
+                sell_qty = round(bal / n, 8)
+                if sell_qty <= 0:
+                    continue
+                try:
+                    res = _sell_fn(f"{sym}USDT", sell_qty)
+                    sell_lines.append(
+                        f"🔴 بيع `{sym}`: `{sell_qty:.6f}` | Order: `{res.get('orderId', '—')}`"
                     )
-                else:
-                    await _reply(
-                        update,
-                        "ℹ️ لا توجد صفقات مطلوبة — المحفظة متوازنة بالفعل.",
-                        _kb_portfolio_detail(pid, _is_running_fn(pid)),
-                    )
-            except Exception as re:
-                await _reply(
-                    update,
-                    f"⚠️ *تم حفظ العملة لكن فشل التوازن التلقائي:*\n`{re}`\n\n"
-                    "يمكنك تشغيل إعادة التوازن يدوياً من قائمة المحفظة.",
-                    _kb_portfolio_detail(pid, _is_running_fn(pid)),
-                )
+                except Exception as se:
+                    sell_errors.append(f"⚠️ `{sym}`: `{se}`")
+
+            # ── انتظر ثانيتين ليستقر الرصيد ──────────────────────────────
+            await _asyncio.sleep(2)
+
+            # ── شراء العملة الجديدة بـ USDT المحرر من البيع ─────────────
+            fresh      = _get_balances_fn()
+            usdt_after = fresh.get("USDT", 0.0)
+            usdt_spend = round(usdt_after - usdt_before, 2)
+
+            buy_line = ""
+            if usdt_spend >= 1.0:
+                try:
+                    res      = _buy_fn(f"{new_sym}USDT", usdt_spend)
+                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_spend:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
+                except Exception as be:
+                    buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
+            elif usdt_after >= 1.0:
+                # fallback: استخدم كل الـ USDT المتاح
+                try:
+                    res      = _buy_fn(f"{new_sym}USDT", round(usdt_after, 2))
+                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_after:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
+                except Exception as be:
+                    buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
+            else:
+                buy_line = f"⚠️ لا يوجد USDT كافٍ للشراء (متاح: `{usdt_after:.2f}`)"
+
         except Exception as e:
-            await _reply(update, f"❌ فشلت الإضافة: `{e}`", _kb_main())
+            sell_lines  = []
+            sell_errors = [f"❌ فشل جلب الأرصدة: `{e}`"]
+            buy_line    = ""
+
+        lines = sell_lines + sell_errors + ([buy_line] if buy_line else [])
+        summary = "\n".join(lines) if lines else "ℹ️ لم تُنفَّذ أي صفقات."
+        await _reply(
+            update,
+            f"*نتيجة الصفقات:*\n{summary}",
+            _kb_portfolio_detail(pid, _is_running_fn(pid)),
+        )
         ctx.user_data.clear()
+
 
     elif state == "await_replace_new":
         new_sym = text.upper().strip()
