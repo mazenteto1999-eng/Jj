@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 _PORTFOLIO_STATES = {
     "wizard_name", "wizard_symbols", "wizard_manual_alloc",
     "wizard_deviation_custom", "wizard_balance_amount",
-    "await_buy_amount", "await_sell_amount", "await_add_symbol", "await_replace_new",
+    "await_buy_amount", "await_add_symbol", "await_replace_new",
     "settings_rename", "settings_budget", "settings_deviation",
     "st_wizard_name", "st_wizard_symbol", "st_wizard_capital_custom",
 }
