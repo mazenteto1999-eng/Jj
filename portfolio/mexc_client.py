@@ -178,11 +178,14 @@ class MEXCClient:
         quote_size: amount in USDT to spend.
         MEXC uses quoteOrderQty for market buy by quote amount.
         """
+        # Use fixed-point notation to avoid scientific notation (e.g. 1.23e-05)
+        # which MEXC rejects with a 400 Bad Request.
+        qty_str = f"{round(quote_size, 2):.2f}"
         params = {
             "symbol": symbol,
             "side": "BUY",
             "type": "MARKET",
-            "quoteOrderQty": str(round(quote_size, 6)),
+            "quoteOrderQty": qty_str,
         }
         return self._post("/api/v3/order", params)
 
@@ -196,11 +199,14 @@ class MEXCClient:
         """
         if qty_precision is None:
             qty_precision = self.get_lot_size_precision(symbol)
+        # Use fixed-point notation to avoid scientific notation (e.g. 9.03e-06)
+        # which MEXC rejects with a 400 Bad Request.
+        qty_str = f"{round(base_size, qty_precision):.{qty_precision}f}"
         params = {
             "symbol": symbol,
             "side": "SELL",
             "type": "MARKET",
-            "quantity": str(round(base_size, qty_precision)),
+            "quantity": qty_str,
         }
         return self._post("/api/v3/order", params)
 
