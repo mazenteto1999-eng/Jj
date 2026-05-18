@@ -228,9 +228,11 @@ class MEXCClient:
             "symbol":       symbol,
             "side":         "SELL",
             "type":         "STOP_LOSS_LIMIT",
-            "quantity":     str(round(quantity, qty_precision)),
-            "price":        str(limit_price),
-            "stopPrice":    str(round(stop_price, qty_precision)),
+            # Use fixed-point notation to avoid scientific notation (e.g. 9.03e-06)
+            # which MEXC rejects with a 400 Bad Request.
+            "quantity":     f"{round(quantity, qty_precision):.{qty_precision}f}",
+            "price":        f"{limit_price:.{qty_precision}f}",
+            "stopPrice":    f"{round(stop_price, qty_precision):.{qty_precision}f}",
             "timeInForce":  "GTC",
         }
         return self._post("/api/v3/order", params)
