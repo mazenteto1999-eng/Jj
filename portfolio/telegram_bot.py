@@ -104,14 +104,6 @@ def _kb_portfolio_detail(pid: int, running: bool) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🔄 إعادة توازن", callback_data=f"paction:rebalance:{pid}"),
         ],
         [
-            InlineKeyboardButton("🟢 شراء",        callback_data=f"paction:buy:{pid}"),
-            InlineKeyboardButton("🔴 بيع",          callback_data=f"paction:sell:{pid}"),
-        ],
-        [
-            InlineKeyboardButton("🗑️ حذف عملة",    callback_data=f"paction:remove:{pid}"),
-            InlineKeyboardButton("🔁 استبدال عملة", callback_data=f"paction:replace:{pid}"),
-        ],
-        [
             InlineKeyboardButton("➕ إضافة عملة",   callback_data=f"paction:add_asset:{pid}"),
             InlineKeyboardButton("💰 بيع عملة",           callback_data=f"paction:sell_pick:{pid}"),
         ],
@@ -421,10 +413,6 @@ def _build_home() -> tuple[str, InlineKeyboardMarkup]:
         kb = InlineKeyboardMarkup([
             [service_btn,
              InlineKeyboardButton("🔄 إعادة توازن",   callback_data=f"paction:rebalance:{pid}")],
-            [InlineKeyboardButton("🟢 شراء",           callback_data=f"paction:buy:{pid}"),
-             InlineKeyboardButton("🔴 بيع",             callback_data=f"paction:sell:{pid}")],
-            [InlineKeyboardButton("🗑️ حذف عملة",       callback_data=f"paction:remove:{pid}"),
-             InlineKeyboardButton("🔁 استبدال عملة",    callback_data=f"paction:replace:{pid}")],
             [InlineKeyboardButton("➕ إضافة عملة",      callback_data=f"paction:add_asset:{pid}"),
              InlineKeyboardButton("💰 بيع عملة",              callback_data=f"paction:sell_pick:{pid}")],
             [InlineKeyboardButton("💼 رصيد المحفظة",   callback_data=f"paction:balance:{pid}"),
