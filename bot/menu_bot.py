@@ -9,7 +9,6 @@ from typing import Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import (
-    Application,
     CommandHandler,
     CallbackQueryHandler,
     ConversationHandler,
@@ -19,7 +18,7 @@ from telegram.ext import (
 )
 
 from config.settings import ALLOWED_USER_IDS
-from bot.ai_analysis import run_analysis, scan_top_movers
+from bot.ai_analysis import scan_accumulation
 
 logger = logging.getLogger(__name__)
 
@@ -30,15 +29,8 @@ logger = logging.getLogger(__name__)
     AWAIT_GRID_UPPER_PCT,
     AWAIT_GRID_LOWER_PCT,
     AWAIT_ADJUST_INV,
-    AWAIT_AI_TOKEN,
-) = range(7)
+) = range(6)
 
-POPULAR_PAIRS = [
-    "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
-    "DOGE/USDT", "ADA/USDT", "AVAX/USDT", "DOT/USDT", "MATIC/USDT",
-]
-
-AI_TOKENS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX"]
 
 def _authorized(update: Update) -> bool:
     if not ALLOWED_USER_IDS:
@@ -46,11 +38,13 @@ def _authorized(update: Update) -> bool:
     uid = update.effective_user.id if update.effective_user else None
     return uid in ALLOWED_USER_IDS
 
+
 async def _deny(update: Update) -> None:
     if update.message:
         await update.message.reply_text("⛔ غير مصرح لك باستخدام هذا البوت.")
     elif update.callback_query:
         await update.callback_query.answer("⛔ غير مصرح.", show_alert=True)
+
 
 def _main_menu_text(ctx=None) -> str:
     engine  = ctx.bot_data.get("engine") if ctx and hasattr(ctx, "bot_data") else None
@@ -72,45 +66,32 @@ def _main_menu_text(ctx=None) -> str:
         "─────────────────────────"
     )
 
+
 def _kb_main() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 شبكة جديدة",    callback_data="menu:grid"),
-         InlineKeyboardButton("📊 إدارة الشبكات",  callback_data="menu:manage")],
-        [InlineKeyboardButton("💼 المحافظ الذكية",  callback_data="portfolio:home")],
-        [InlineKeyboardButton("🧠 تحليل AI",        callback_data="menu:analysis")],
+        [InlineKeyboardButton("🚀 شبكة جديدة",      callback_data="menu:grid"),
+         InlineKeyboardButton("📊 إدارة الشبكات",    callback_data="menu:manage")],
+        [InlineKeyboardButton("💼 المحافظ الذكية",    callback_data="portfolio:home")],
+        [InlineKeyboardButton("📡 مسح التراكم الذكي", callback_data="menu:scan")],
     ])
 
-def _kb_ai_tokens() -> InlineKeyboardMarkup:
-    rows = []
-    for i in range(0, len(AI_TOKENS), 2):
-        row = [InlineKeyboardButton(AI_TOKENS[i], callback_data=f"ai_token:{AI_TOKENS[i]}")]
-        if i + 1 < len(AI_TOKENS):
-            row.append(InlineKeyboardButton(AI_TOKENS[i+1], callback_data=f"ai_token:{AI_TOKENS[i+1]}"))
-        rows.append(row)
-    rows.append([InlineKeyboardButton("✏️ عملة أخرى", callback_data="ai_token:custom")])
-    rows.append([InlineKeyboardButton("🔍 مسح أفضل 200 عملة", callback_data="ai_token:scan")])
-    rows.append([InlineKeyboardButton("🔙 رجوع",       callback_data="menu:back")])
-    return InlineKeyboardMarkup(rows)
 
 def _kb_back() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="menu:back")]])
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔙 رجوع", callback_data="menu:back")
+    ]])
 
-def _kb_back_to_analysis() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 تحليل عملة أخرى", callback_data="menu:analysis")],
-        [InlineKeyboardButton("🔍 مسح السوق",        callback_data="ai_token:scan")],
-        [InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="menu:back")],
-    ])
 
 def _kb_after_scan() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 إعادة المسح",       callback_data="ai_token:scan")],
-        [InlineKeyboardButton("🧠 تحليل عملة محددة",  callback_data="menu:analysis")],
-        [InlineKeyboardButton("🔙 القائمة الرئيسية",  callback_data="menu:back")],
+        [InlineKeyboardButton("🔄 إعادة المسح",        callback_data="menu:scan")],
+        [InlineKeyboardButton("🔙 القائمة الرئيسية",   callback_data="menu:back")],
     ])
+
 
 async def _edit(query, text: str, kb: InlineKeyboardMarkup) -> None:
     await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+
 
 async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _authorized(update):
@@ -120,6 +101,7 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         reply_markup=_kb_main(),
         parse_mode=ParseMode.MARKDOWN,
     )
+
 
 async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
     query = update.callback_query
@@ -138,21 +120,6 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
         ctx.user_data["grid_step"] = "pair"
         return AWAIT_GRID_PAIR
 
-    if action == "status":
-        await _show_status(query, ctx)
-        return None
-
-    if action == "grid_stop":
-        engine = ctx.bot_data.get("engine")
-        symbols = engine.active_symbols() if engine else []
-        if not symbols:
-            await query.answer("لا توجد شبكات نشطة.", show_alert=True)
-            return None
-        rows = [[InlineKeyboardButton(f"🛑 {s}", callback_data=f"gridstop:{s}")] for s in symbols]
-        rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="menu:back")])
-        await _edit(query, "🛑 *اختر الشبكة للإيقاف:*", InlineKeyboardMarkup(rows))
-        return None
-
     if action == "manage":
         engine  = ctx.bot_data.get("engine")
         symbols = engine.active_symbols() if engine else []
@@ -164,28 +131,15 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
         await _edit(query, "📊 *اختر الشبكة للمتابعة والإدارة:*", InlineKeyboardMarkup(rows))
         return None
 
-    if action == "analysis":
+    if action == "scan":
         await _edit(query,
-            "🧠 *تحليل AI متعدد الوكلاء*\n\nاختر العملة أو امسح السوق:",
-            _kb_ai_tokens(),
-        )
-        return ConversationHandler.END
-
-    return None
-
-async def _cb_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
-    query = update.callback_query
-    await query.answer()
-    token = query.data.split(":", 1)[1]
-
-    # ── Market Scanner ────────────────────────────────────────────────────
-    if token == "scan":
-        await _edit(query,
-            "🔍 *جاري مسح أكثر من 200 عملة...*\n\n⏳ يستغرق بضع ثوانٍ",
+            "📡 *جاري مسح أعلى 500 عملة...*\n\n"
+            "🔍 أبحث عن:  شارت ↓ + حجم ↑\n"
+            "⏳ قد يستغرق 10–15 ثانية",
             _kb_back(),
         )
         try:
-            report = await scan_top_movers(top_n=10)
+            report = await scan_accumulation(top_n=12)
             await query.message.reply_text(
                 report,
                 parse_mode=ParseMode.MARKDOWN,
@@ -200,70 +154,8 @@ async def _cb_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Option
             )
         return ConversationHandler.END
 
-    # ── Custom token input ────────────────────────────────────────────────
-    if token == "custom":
-        await _edit(query,
-            "✏️ *اكتب رمز العملة:*\n\nمثال: `DOGE` أو `ADA` أو `AVAX`",
-            _kb_back(),
-        )
-        return AWAIT_AI_TOKEN
-
-    # ── Known token ───────────────────────────────────────────────────────
-    await _edit(query, f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*", _kb_back())
-    try:
-        report = await run_analysis(token)
-        await query.message.reply_text(
-            report,
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=_kb_back_to_analysis(),
-        )
-    except Exception as exc:
-        logger.error("AI analysis error: %s", exc)
-        await query.message.reply_text(
-            f"❌ خطأ: `{exc}`",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=_kb_back(),
-        )
-    return ConversationHandler.END
-
-async def _recv_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    if not _authorized(update):
-        return ConversationHandler.END
-    token = (update.message.text or "").strip().upper().replace("/USDT", "").replace("USDT", "")
-    if not token:
-        await update.message.reply_text("❌ أرسل رمز عملة صحيح.")
-        return AWAIT_AI_TOKEN
-    await update.message.reply_text(
-        f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*",
-        parse_mode=ParseMode.MARKDOWN,
-    )
-    try:
-        report = await run_analysis(token)
-        await update.message.reply_text(
-            report,
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=_kb_back_to_analysis(),
-        )
-    except Exception as exc:
-        logger.error("AI analysis error: %s", exc)
-        await update.message.reply_text(
-            f"❌ خطأ: `{exc}`",
-            parse_mode=ParseMode.MARKDOWN,
-        )
-    return ConversationHandler.END
-
-async def _cb_grid(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
-    query = update.callback_query
-    await query.answer()
-    action = query.data.split(":", 1)[1]
-    if action == "new":
-        await _edit(query,
-            "🚀 *شبكة جديدة*\n\nأرسل اسم العملة (مثال: `BTC` أو `SOLUSDT`):",
-            _kb_back(),
-        )
-        ctx.user_data["grid_step"] = "pair"
-        return AWAIT_GRID_PAIR
     return None
+
 
 async def _cb_gridstop(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -284,32 +176,6 @@ async def _cb_gridstop(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception as exc:
         await _edit(query, f"❌ خطأ في الإيقاف: `{exc}`", _kb_back())
 
-async def _launch_grid(query, ctx, pair, amount, risk, num_grids=3, upper_pct=3.0, lower_pct=3.0) -> None:
-    engine = ctx.bot_data.get("engine")
-    if not engine:
-        await _edit(query, "❌ محرك الشبكة غير متاح.", _kb_back())
-        return
-    risk_labels = {"low": "🟢 منخفض", "medium": "🟡 متوسط", "high": "🔴 مرتفع"}
-    try:
-        await _edit(query, f"⏳ جاري تشغيل شبكة `{pair}`...", _kb_back())
-        await engine.start(symbol=pair, total_investment=amount, risk=risk,
-            num_grids=num_grids, upper_pct=upper_pct, lower_pct=lower_pct)
-        ctx.user_data.update({
-            "grid_last_pair": pair, "grid_last_amount": amount,
-            "grid_last_risk": risk, "grid_last_count": num_grids,
-            "grid_last_upper_pct": upper_pct, "grid_last_lower_pct": lower_pct,
-        })
-        await _edit(query,
-            f"✅ *شبكة مُشغَّلة بنجاح*\n\n"
-            f"🪙 الزوج: `{pair}` | 💵 الاستثمار: `{amount:.0f} USDT`\n"
-            f"🔢 الأوامر: `{num_grids}` شراء + `{num_grids}` بيع\n"
-            f"📈 حد علوي: `+{upper_pct}%` | 📉 حد سفلي: `-{lower_pct}%`\n"
-            f"⚖️ المخاطرة: {risk_labels.get(risk, risk)}\n\n"
-            "البوت يراقب السوق ويُنفّذ الأوامر تلقائياً.",
-            _kb_main(),
-        )
-    except Exception as exc:
-        await _edit(query, f"❌ فشل تشغيل الشبكة: `{exc}`", _kb_back())
 
 async def _recv_grid_pair(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
@@ -324,6 +190,7 @@ async def _recv_grid_pair(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
         parse_mode=ParseMode.MARKDOWN,
     )
     return AWAIT_GRID_AMOUNT
+
 
 async def _recv_grid_amount(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
@@ -343,6 +210,7 @@ async def _recv_grid_amount(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
     )
     return AWAIT_GRID_COUNT
 
+
 async def _recv_grid_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
         return ConversationHandler.END
@@ -355,10 +223,11 @@ async def _recv_grid_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
     ctx.user_data["grid_pending_count"] = count
     pair = ctx.user_data.get("grid_pending_pair", "")
     await update.message.reply_text(
-        f"📈 *نسبة الخروج العلوي — {pair}*\n\nكم % فوق السعر قبل نقل الشبكة؟ (0.5–50)\nمثال: `3`",
+        f"📈 *نسبة الخروج العلوي — {pair}*\n\nكم % فوق السعر؟ (0.5–50)\nمثال: `3`",
         parse_mode=ParseMode.MARKDOWN,
     )
     return AWAIT_GRID_UPPER_PCT
+
 
 async def _recv_grid_upper_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
@@ -372,10 +241,11 @@ async def _recv_grid_upper_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
     ctx.user_data["grid_pending_upper_pct"] = pct
     pair = ctx.user_data.get("grid_pending_pair", "")
     await update.message.reply_text(
-        f"📉 *نسبة الخروج السفلي — {pair}*\n\nكم % تحت السعر قبل نقل الشبكة؟ (0.5–50)\nمثال: `3`",
+        f"📉 *نسبة الخروج السفلي — {pair}*\n\nكم % تحت السعر؟ (0.5–50)\nمثال: `3`",
         parse_mode=ParseMode.MARKDOWN,
     )
     return AWAIT_GRID_LOWER_PCT
+
 
 async def _recv_grid_lower_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
@@ -410,6 +280,7 @@ async def _recv_grid_lower_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text(f"❌ فشل: `{exc}`", parse_mode=ParseMode.MARKDOWN)
     return ConversationHandler.END
 
+
 def _kb_adjust_inv(symbol: str, current: float, usdt_free: float) -> InlineKeyboardMarkup:
     add10 = round(current * 0.10, 2)
     add25 = round(current * 0.25, 2)
@@ -422,8 +293,9 @@ def _kb_adjust_inv(symbol: str, current: float, usdt_free: float) -> InlineKeybo
          InlineKeyboardButton(f"➖ -50% (-{cut50:.0f}$)", callback_data=f"adjinv:{symbol}:set:{cut50:.2f}")],
         [InlineKeyboardButton(f"💰 رصيد كامل ({usdt_free:.0f}$)", callback_data=f"adjinv:{symbol}:set:{usdt_free:.2f}")],
         [InlineKeyboardButton("✏️ مبلغ مخصص", callback_data=f"adjinv:{symbol}:custom"),
-         InlineKeyboardButton("🔙 رجوع", callback_data=f"detail_{symbol}")],
+         InlineKeyboardButton("🔙 رجوع",       callback_data=f"detail_{symbol}")],
     ])
+
 
 async def _show_adjust_inv(query, ctx, symbol: str) -> None:
     engine = ctx.bot_data.get("engine")
@@ -442,6 +314,7 @@ async def _show_adjust_inv(query, ctx, symbol: str) -> None:
         "اختر نسبة أو أدخل مبلغاً:",
         _kb_adjust_inv(symbol, state.total_investment, usdt_free),
     )
+
 
 async def _cb_adjinv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
     query = update.callback_query
@@ -479,6 +352,7 @@ async def _cb_adjinv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional
             await _edit(query, f"❌ خطأ: `{exc}`", _kb_back())
     return None
 
+
 async def _recv_adjust_inv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
         return ConversationHandler.END
@@ -503,6 +377,7 @@ async def _recv_adjust_inv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
         await update.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN)
     return ConversationHandler.END
 
+
 async def _cb_detail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
@@ -526,12 +401,12 @@ async def _cb_detail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         kb,
     )
 
+
 def build_menu_handlers() -> list:
     conv = ConversationHandler(
         entry_points=[
             CommandHandler("menu", cmd_menu),
-            CallbackQueryHandler(_cb_menu,     pattern=r"^menu:"),
-            CallbackQueryHandler(_cb_ai_token, pattern=r"^ai_token:"),
+            CallbackQueryHandler(_cb_menu, pattern=r"^menu:"),
         ],
         states={
             AWAIT_GRID_PAIR:      [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_grid_pair)],
@@ -540,7 +415,6 @@ def build_menu_handlers() -> list:
             AWAIT_GRID_UPPER_PCT: [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_grid_upper_pct)],
             AWAIT_GRID_LOWER_PCT: [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_grid_lower_pct)],
             AWAIT_ADJUST_INV:     [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_adjust_inv)],
-            AWAIT_AI_TOKEN:       [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_ai_token)],
         },
         fallbacks=[CommandHandler("menu", cmd_menu)],
         per_message=False,
@@ -550,11 +424,9 @@ def build_menu_handlers() -> list:
         CallbackQueryHandler(_cb_gridstop, pattern=r"^gridstop:"),
         CallbackQueryHandler(_cb_adjinv,   pattern=r"^adjinv:"),
         CallbackQueryHandler(_cb_detail,   pattern=r"^detail_"),
-        CallbackQueryHandler(_cb_ai_token, pattern=r"^ai_token:"),
     ]
 
 
 def register_menu_handlers(app) -> None:
-    """Alias expected by telegram_bot.py — registers all menu handlers on app."""
     for handler in build_menu_handlers():
         app.add_handler(handler)
