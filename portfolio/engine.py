@@ -93,13 +93,25 @@ def _make_loop(portfolio_id: int, stop_event: threading.Event) -> None:
                             portfolio_id=portfolio_id,
                             buy_enabled=buy_enabled,
                         )
-                        trades = [r for r in result if r.get("action") in ("BUY", "SELL")]
-                        if trades:
-                            summary = "\n".join(
-                                f"{'🟢' if r['action']=='BUY' else '🔴'} `{r['symbol']}` {r['diff_usdt']:+.2f}$"
-                                for r in trades
+                        trades   = [r for r in result if r.get("action") in ("BUY", "SELL")]
+                        errors   = [r for r in result if "ERROR" in r.get("action", "")]
+                        no_funds = [r for r in result if r.get("action") == "SKIP_NO_FUNDS"]
+                        if trades or errors:
+                            lines_msg = []
+                            for r in trades:
+                                icon = "🟢" if r["action"] == "BUY" else "🔴"
+                                dev  = abs(r.get("deviation", 0))
+                                lines_msg.append(
+                                    f"{icon} `{r['symbol']}` {r['diff_usdt']:+.2f}$ _(انحراف {dev:.1f}%)_"
+                                )
+                            for r in errors:
+                                lines_msg.append(f"⚠️ `{r['symbol']}`: خطأ في الصفقة")
+                            if no_funds:
+                                syms = ", ".join(f"`{r['symbol']}`" for r in no_funds)
+                                lines_msg.append(f"ℹ️ {syms} — لا USDT كافٍ للشراء")
+                            notify_telegram(
+                                f"🔄 *إعادة توازن تلقائية*\n\n" + "\n".join(lines_msg)
                             )
-                            notify_telegram(f"🔄 *إعادة توازن تلقائية*\n\n{summary}")
                     stop_event.wait(interval)
 
                 elif current_mode == "timed":
@@ -116,13 +128,25 @@ def _make_loop(portfolio_id: int, stop_event: threading.Event) -> None:
                             portfolio_id=portfolio_id,
                             buy_enabled=buy_enabled,
                         )
-                        trades = [r for r in result if r.get("action") in ("BUY", "SELL")]
-                        if trades:
-                            summary = "\n".join(
-                                f"{'🟢' if r['action']=='BUY' else '🔴'} `{r['symbol']}` {r['diff_usdt']:+.2f}$"
-                                for r in trades
+                        trades   = [r for r in result if r.get("action") in ("BUY", "SELL")]
+                        errors   = [r for r in result if "ERROR" in r.get("action", "")]
+                        no_funds = [r for r in result if r.get("action") == "SKIP_NO_FUNDS"]
+                        if trades or errors:
+                            lines_msg = []
+                            for r in trades:
+                                icon = "🟢" if r["action"] == "BUY" else "BUY"
+                                dev  = abs(r.get("deviation", 0))
+                                lines_msg.append(
+                                    f"{icon} `{r['symbol']}` {r['diff_usdt']:+.2f}$ _(انحراف {dev:.1f}%)_"
+                                )
+                            for r in errors:
+                                lines_msg.append(f"⚠️ `{r['symbol']}`: خطأ في الصفقة")
+                            if no_funds:
+                                syms = ", ".join(f"`{r['symbol']}`" for r in no_funds)
+                                lines_msg.append(f"ℹ️ {syms} — لا USDT كافٍ للشراء")
+                            notify_telegram(
+                                f"🔄 *إعادة توازن ({frequency})*\n\n" + "\n".join(lines_msg)
                             )
-                            notify_telegram(f"🔄 *إعادة توازن ({frequency})*\n\n{summary}")
                         timed_next_run = next_run_time(frequency, target_hour=target_hour)
                     short_freq = (
                         frequency in TIMED_FREQUENCY_MINUTES
