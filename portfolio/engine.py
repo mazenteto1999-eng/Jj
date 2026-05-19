@@ -298,10 +298,9 @@ def _make_supertrend_loop(bot_id: int, stop_event: threading.Event) -> None:
                 ut_key_value  = float(ut_cfg.get("key_value", ut_key_value))
                 ut_atr_period = int(ut_cfg.get("atr_period", ut_atr_period))
                 sleep_secs    = _INTERVAL_SECONDS.get(interval, sleep_secs)
-                candles_needed = max(st_period, ut_atr_period) * 3 + 10
-
-                candles = client.get_klines(symbol, interval, limit=candles_needed + 2)
-                if len(candles) < candles_needed:
+                klines = client.get_klines(symbol, interval, limit=100)
+                candles = klines[-42:]
+                if len(candles) < 10:
                     log.warning("ST bot %d: not enough candles (%d)", bot_id, len(candles))
                     stop_event.wait(30)
                     continue
