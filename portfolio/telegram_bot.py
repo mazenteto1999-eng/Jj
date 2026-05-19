@@ -1756,52 +1756,27 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             "⏳ *جاري تنفيذ الصفقات...*",
         )
 
-        # ── بيع نسبة 1/n من كل عملة موجودة لتمويل الشراء ──────────────
+        # ── شراء العملة الجديدة بالـ USDT الحر المتاح ──────────────────
+        # لا نبيع أجزاء صغيرة من كل عملة لأنها دون حد MEXC ($1 لكل صفقة).
+        # بدلاً من ذلك نستخدم USDT الحر مباشرة، وبوت الـ rebalance سيُعيد
+        # التوزيع تلقائياً في الدورة القادمة (يبيع الزائد ويشتري الناقص).
         sell_lines, sell_errors = [], []
         try:
-            balances    = await asyncio.to_thread(_get_balances_fn)
-            usdt_before = balances.get("USDT", 0.0)
-
-            for a in assets:
-                sym = a["symbol"]
-                if sym == new_sym or sym == "USDT":
-                    continue
-                bal      = balances.get(sym.upper(), 0.0)
-                sell_qty = round(bal / n, 8)
-                if sell_qty <= 0:
-                    continue
-                try:
-                    res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", sell_qty)
-                    sell_lines.append(
-                        f"🔴 بيع `{sym}`: `{sell_qty:.6f}` | Order: `{res.get('orderId', '—')}`"
-                    )
-                except Exception as se:
-                    sell_errors.append(f"⚠️ `{sym}`: `{se}`")
-
-            # ── انتظر ثانيتين ليستقر الرصيد ──────────────────────────────
-            await asyncio.sleep(2)
-
-            # ── شراء العملة الجديدة بـ USDT المحرر من البيع ─────────────
-            fresh      = await asyncio.to_thread(_get_balances_fn)
-            usdt_after = fresh.get("USDT", 0.0)
-            usdt_spend = round(usdt_after - usdt_before, 2)
+            balances  = await asyncio.to_thread(_get_balances_fn)
+            usdt_free = round(balances.get("USDT", 0.0), 2)
 
             buy_line = ""
-            if usdt_spend >= 1.0:
+            if usdt_free >= 1.0:
                 try:
-                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", usdt_spend)
-                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_spend:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
-                except Exception as be:
-                    buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
-            elif usdt_after >= 1.0:
-                # fallback: استخدم كل الـ USDT المتاح
-                try:
-                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", round(usdt_after, 2))
-                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_after:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
+                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", usdt_free)
+                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_free:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
                 except Exception as be:
                     buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
             else:
-                buy_line = f"⚠️ لا يوجد USDT كافٍ للشراء (متاح: `{usdt_after:.2f}`)"
+                buy_line = (
+                    f"ℹ️ لا يوجد USDT حر كافٍ (متاح: `{usdt_free:.2f}`).\n"
+                    f"سيُمول بوت المحفظة `{new_sym}` تلقائياً في دورة إعادة التوازن القادمة."
+                )
 
         except Exception as e:
             sell_lines  = []
