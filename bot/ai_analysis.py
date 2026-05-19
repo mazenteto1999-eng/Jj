@@ -218,11 +218,13 @@ async def scan_accumulation(top_n: int = 12) -> str:
         elif ratio >= 1.2: strength = "🟡 معتدل"
         else:              strength = "⚪ عادي"
 
+        tv_url = f"https://www.tradingview.com/chart/?symbol=MEXC:{c['symbol']}"
         lines.append(
             f"{medals[i]} *{c['token']}*   {strength}\n"
             f"     {chg_icon} *{c['chg']:+.2f}%*   `${_fmt(c['price'])}`\n"
             f"     📊 {vol_s}   ·   حجم/متوسط `{ratio:.1f}x`  `{bar}`\n"
-            f"     📍 موقع السعر *{round(c['pos']*100)}%*   ·   متبقي للسقف *{room}%*"
+            f"     📍 موقع السعر *{round(c['pos']*100)}%*   ·   متبقي للسقف *{room}%*\n"
+            f"     [📈 افتح في TradingView]({tv_url})"
         )
         if i < len(top) - 1:
             lines.append("")
@@ -435,11 +437,13 @@ async def scan_downtrend_1h(top_n: int = 12) -> str:
         elif vr >= 1.2: vol_strength = "🟡 معتدل"
         else:           vol_strength = "⚪ عادي"
 
+        tv_url = f"https://www.tradingview.com/chart/?symbol=MEXC:{c['symbol']}"
         lines.append(
             f"{medals[i]} *{c['token']}*   {vol_strength}\n"
             f"     📉 ميل ١ساعة *{sp:+.3f}%/شمعة*   ·   تحت EMA20 *{be:.1f}%*\n"
             f"     🔥 {vol_s}   ·   حجم/متوسط `{vr:.1f}x`  `{bar}`\n"
-            f"     📊 قمم هابطة: *{lh}/11*   ·   سعر `${_fmt(c['price'])}`"
+            f"     📊 قمم هابطة: *{lh}/11*   ·   سعر `${_fmt(c['price'])}`\n"
+            f"     [📈 افتح في TradingView]({tv_url})"
         )
         if i < len(top) - 1:
             lines.append("")
