@@ -19,7 +19,7 @@ from telegram.ext import (
 )
 
 from config.settings import ALLOWED_USER_IDS
-from bot.ai_analysis import run_analysis
+from bot.ai_analysis import run_analysis, scan_top_movers
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,7 @@ def _kb_ai_tokens() -> InlineKeyboardMarkup:
             row.append(InlineKeyboardButton(AI_TOKENS[i+1], callback_data=f"ai_token:{AI_TOKENS[i+1]}"))
         rows.append(row)
     rows.append([InlineKeyboardButton("✏️ عملة أخرى", callback_data="ai_token:custom")])
+    rows.append([InlineKeyboardButton("🔍 مسح أفضل 200 عملة", callback_data="ai_token:scan")])
     rows.append([InlineKeyboardButton("🔙 رجوع",       callback_data="menu:back")])
     return InlineKeyboardMarkup(rows)
 
@@ -97,7 +98,15 @@ def _kb_back() -> InlineKeyboardMarkup:
 def _kb_back_to_analysis() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🔄 تحليل عملة أخرى", callback_data="menu:analysis")],
+        [InlineKeyboardButton("🔍 مسح السوق",        callback_data="ai_token:scan")],
         [InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="menu:back")],
+    ])
+
+def _kb_after_scan() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 إعادة المسح",       callback_data="ai_token:scan")],
+        [InlineKeyboardButton("🧠 تحليل عملة محددة",  callback_data="menu:analysis")],
+        [InlineKeyboardButton("🔙 القائمة الرئيسية",  callback_data="menu:back")],
     ])
 
 async def _edit(query, text: str, kb: InlineKeyboardMarkup) -> None:
@@ -157,7 +166,7 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
 
     if action == "analysis":
         await _edit(query,
-            "🧠 *تحليل AI متعدد الوكلاء*\n\nاختر العملة:",
+            "🧠 *تحليل AI متعدد الوكلاء*\n\nاختر العملة أو امسح السوق:",
             _kb_ai_tokens(),
         )
         return ConversationHandler.END
@@ -168,19 +177,53 @@ async def _cb_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Option
     query = update.callback_query
     await query.answer()
     token = query.data.split(":", 1)[1]
+
+    # ── Market Scanner ────────────────────────────────────────────────────
+    if token == "scan":
+        await _edit(query,
+            "🔍 *جاري مسح أكثر من 200 عملة...*\n\n⏳ يستغرق بضع ثوانٍ",
+            _kb_back(),
+        )
+        try:
+            report = await scan_top_movers(top_n=10)
+            await query.message.reply_text(
+                report,
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=_kb_after_scan(),
+            )
+        except Exception as exc:
+            logger.error("scan error: %s", exc)
+            await query.message.reply_text(
+                f"❌ خطأ في المسح: `{exc}`",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=_kb_back(),
+            )
+        return ConversationHandler.END
+
+    # ── Custom token input ────────────────────────────────────────────────
     if token == "custom":
         await _edit(query,
             "✏️ *اكتب رمز العملة:*\n\nمثال: `DOGE` أو `ADA` أو `AVAX`",
             _kb_back(),
         )
         return AWAIT_AI_TOKEN
+
+    # ── Known token ───────────────────────────────────────────────────────
     await _edit(query, f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*", _kb_back())
     try:
         report = await run_analysis(token)
-        await query.message.reply_text(report, parse_mode=ParseMode.MARKDOWN, reply_markup=_kb_back_to_analysis())
+        await query.message.reply_text(
+            report,
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=_kb_back_to_analysis(),
+        )
     except Exception as exc:
         logger.error("AI analysis error: %s", exc)
-        await query.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN, reply_markup=_kb_back())
+        await query.message.reply_text(
+            f"❌ خطأ: `{exc}`",
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=_kb_back(),
+        )
     return ConversationHandler.END
 
 async def _recv_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -190,13 +233,23 @@ async def _recv_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not token:
         await update.message.reply_text("❌ أرسل رمز عملة صحيح.")
         return AWAIT_AI_TOKEN
-    await update.message.reply_text(f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*", parse_mode=ParseMode.MARKDOWN)
+    await update.message.reply_text(
+        f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*",
+        parse_mode=ParseMode.MARKDOWN,
+    )
     try:
         report = await run_analysis(token)
-        await update.message.reply_text(report, parse_mode=ParseMode.MARKDOWN, reply_markup=_kb_back_to_analysis())
+        await update.message.reply_text(
+            report,
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=_kb_back_to_analysis(),
+        )
     except Exception as exc:
         logger.error("AI analysis error: %s", exc)
-        await update.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN)
+        await update.message.reply_text(
+            f"❌ خطأ: `{exc}`",
+            parse_mode=ParseMode.MARKDOWN,
+        )
     return ConversationHandler.END
 
 async def _cb_grid(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
@@ -499,7 +552,6 @@ def build_menu_handlers() -> list:
         CallbackQueryHandler(_cb_detail,   pattern=r"^detail_"),
         CallbackQueryHandler(_cb_ai_token, pattern=r"^ai_token:"),
     ]
-
 
 
 def register_menu_handlers(app) -> None:
