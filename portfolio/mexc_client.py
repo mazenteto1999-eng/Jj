@@ -74,13 +74,24 @@ class MEXCClient:
         """MEXC signed POST sends params as query string (not JSON body)."""
         p = self._signed_params(params)
         resp = self.session.post(BASE_URL + path, params=p, timeout=10)
-        resp.raise_for_status()
+        if not resp.ok:
+            # Include MEXC response body so callers see the real rejection reason
+            body = resp.text[:400]
+            raise requests.HTTPError(
+                f"{resp.status_code} {resp.reason}: {body}",
+                response=resp,
+            )
         return resp.json()
 
     def _delete(self, path: str, params: Optional[dict] = None) -> dict:
         p = self._signed_params(params)
         resp = self.session.delete(BASE_URL + path, params=p, timeout=10)
-        resp.raise_for_status()
+        if not resp.ok:
+            body = resp.text[:400]
+            raise requests.HTTPError(
+                f"{resp.status_code} {resp.reason}: {body}",
+                response=resp,
+            )
         return resp.json()
 
     # ------------------------------------------------------------------
@@ -176,22 +187,39 @@ class MEXCClient:
     def get_lot_size_precision(self, symbol: str) -> int:
         """Return the number of decimal places allowed for base-asset quantity.
 
-        Reads LOT_SIZE.stepSize from exchangeInfo. Falls back to 8 if the
-        filter is missing (safe default that MEXC will round server-side).
+        Resolution order:
+        1. LOT_SIZE.stepSize filter from exchangeInfo
+        2. baseAssetPrecision field from exchangeInfo
+        3. Hard-coded fallback of 2 (MEXC typically doesn't need 8 decimal places)
+
+        MEXC sometimes omits the LOT_SIZE filter, so we must not blindly
+        fall back to 8 — that causes 400 Bad Request for integer-step symbols
+        like XRP, ADA, CFX which require whole-number quantities.
         """
         try:
             info = self.get_symbol_info(symbol)
+            # 1. Try LOT_SIZE filter (most accurate)
             for f in info.get("filters", []):
                 if f.get("filterType") == "LOT_SIZE":
-                    step = f.get("stepSize", "0.00000001")
-                    # stepSize like "0.01" → 2 decimal places
-                    step_str = step.rstrip("0") or "1"
-                    if "." in step_str:
-                        return len(step_str.split(".")[1])
-                    return 0
+                    step = f.get("stepSize", "")
+                    if step and step not in ("0", "0.00000000", "0.000000000"):
+                        step_str = step.rstrip("0") or "1"
+                        if "." in step_str:
+                            prec = len(step_str.split(".")[1])
+                            log.debug("get_lot_size_precision(%s): LOT_SIZE stepSize=%s → %d", symbol, step, prec)
+                            return prec
+                        log.debug("get_lot_size_precision(%s): LOT_SIZE stepSize=%s → 0 (integer)", symbol, step)
+                        return 0
+            # 2. Fall back to baseAssetPrecision
+            prec = info.get("baseAssetPrecision")
+            if prec is not None:
+                log.debug("get_lot_size_precision(%s): no LOT_SIZE filter, using baseAssetPrecision=%s", symbol, prec)
+                return int(prec)
+            log.warning("get_lot_size_precision(%s): no LOT_SIZE and no baseAssetPrecision — defaulting to 2", symbol)
         except Exception as e:
-            log.warning("get_lot_size_precision(%s) failed: %s — defaulting to 8", symbol, e)
-        return 8
+            log.warning("get_lot_size_precision(%s) failed: %s — defaulting to 2", symbol, e)
+        # 3. Safer fallback: 2 decimal places is valid for most MEXC coins
+        return 2
 
     # ------------------------------------------------------------------
     # Orders
