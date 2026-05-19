@@ -71,11 +71,14 @@ async def _fetch_kline_vol_ratio(session: aiohttp.ClientSession, symbol: str) ->
 
 
 async def _fetch_1h_klines(session: aiohttp.ClientSession, symbol: str) -> list:
-    """Fetch last 50 hourly candles. Returns [] on failure."""
+    """Fetch last 50 hourly candles. Returns [] on failure.
+    MEXC uses '60m' not '1h' — any other value returns Invalid interval error.
+    Candle fields (8 total): [open_time, open, high, low, close, base_vol, close_time, quote_vol]
+    """
     try:
         async with session.get(
             f"{MEXC_REST}/api/v3/klines",
-            params={"symbol": symbol, "interval": "1h", "limit": 50},
+            params={"symbol": symbol, "interval": "60m", "limit": 50},
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             data = await resp.json()
