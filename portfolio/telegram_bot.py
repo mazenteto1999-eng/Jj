@@ -1757,10 +1757,16 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             "⏳ *جاري تنفيذ الصفقات...*",
         )
 
-        # ── تمويل العملة الجديدة: كل عملة تبيع جزءها الزائد بالتساوي ──
-        # المنطق: المحفظة الجديدة فيها n عملات بالتساوي.
-        # كل عملة حالية تبيع فقط "الزيادة" فوق حصتها الجديدة (1/n من المجموع).
-        # هذا يوزع العبء على الجميع بالتساوي بدلاً من رهق عملة واحدة.
+        # ── تمويل العملة الجديدة ─────────────────────────────────────────────────
+        # الحد الأدنى لأمر البيع في MEXC = $2
+        # المنطق:
+        #  1. الحصة الجديدة = المجموع / عدد العملات الجديد  (مثال: $110/11 = $10)
+        #  2. المطلوب = الحصة - USDT الحر  (مثال: $10 - 0 = $10)
+        #  3. مرحلة 1: بيع الزيادة الحقيقية (زيادة >= $2) من كل عملة
+        #  4. مرحلة 2: إذا الزيادة < $2 (مثال: $1 لكل عملة)،
+        #     بيع $2 من أكبر العملات بالترتيب حتى نجمع المطلوب
+        #     (مثال: $10 مطلوب ÷ $2 = 5 عملات تبيع $2 لكل)
+        MIN_SELL = 2.0   # الحد الأدنى لـ MEXC
         sell_lines, sell_errors = [], []
         buy_line = ""
         try:
@@ -1768,7 +1774,7 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             usdt_free = round(balances.get("USDT", 0.0), 4)
 
             # ── احسب القيمة الحالية لكل عملة ──────────────────────────────
-            coin_data: list[dict] = []   # {sym, bal, price, val}
+            coin_data: list[dict] = []
             total_value = usdt_free
             for a in assets:
                 sym = a["symbol"]
@@ -1785,29 +1791,58 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
                 coin_data.append({"sym": sym, "bal": bal, "price": price, "val": val})
                 total_value += val
 
-            # ── الحصة المستهدفة لكل عملة بعد الإضافة ──────────────────────
-            # n = عدد العملات بعد الإضافة (محسوب من assets أعلاه)
-            new_target = round(total_value / n, 4) if (total_value > 0 and n > 0) else 0.0
+            # الحصة الجديدة لكل عملة (n = العدد بعد الإضافة)
+            new_target  = round(total_value / n, 4) if (total_value > 0 and n > 0) else 0.0
+            needed_usdt = max(0.0, round(new_target - usdt_free, 4))
+            collected   = 0.0
 
-            # ── بيع الزيادة من كل عملة تناسبياً ───────────────────────────
-            for cd in coin_data:
-                sym, bal, price, val = cd["sym"], cd["bal"], cd["price"], cd["val"]
-                excess_usdt = round(val - new_target, 4)
-                if excess_usdt < 1.0:
-                    # هذه العملة لا تملك زيادة كافية — تخطَّ
-                    continue
-                # احسب الكمية المطلوب بيعها (مع buffer 1% للأسعار المتحركة)
-                sell_qty = round((excess_usdt / price) * 1.01, 8) if price > 0 else 0.0
-                sell_qty = min(sell_qty, bal)   # لا تبيع أكثر مما تملك
-                if sell_qty <= 0 or (sell_qty * price) < 1.0:
-                    continue
-                try:
-                    res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", sell_qty)
-                    sell_lines.append(
-                        f"🔴 بيع جزء من `{sym}`: `{excess_usdt:.2f}$` | Order: `{res.get('orderId', '—')}`"
-                    )
-                except Exception as se:
-                    sell_errors.append(f"⚠️ `{sym}`: `{se}`")
+            if needed_usdt >= MIN_SELL:
+                # ── مرحلة 1: بيع الزيادة الحقيقية (زيادة >= $2) ────────────
+                for cd in sorted(coin_data, key=lambda x: x["val"] - new_target, reverse=True):
+                    if collected >= needed_usdt:
+                        break
+                    sym, bal, price, val = cd["sym"], cd["bal"], cd["price"], cd["val"]
+                    excess_usdt = round(val - new_target, 4)
+                    if excess_usdt < MIN_SELL or price <= 0:
+                        continue
+                    sell_qty = min(round((excess_usdt / price) * 1.01, 8), bal)
+                    if sell_qty <= 0 or (sell_qty * price) < MIN_SELL:
+                        continue
+                    try:
+                        res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", sell_qty)
+                        sell_lines.append(
+                            f"🔴 بيع `{sym}`: `{excess_usdt:.2f}$` | Order: `{res.get('orderId', '—')}`"
+                        )
+                        collected += excess_usdt
+                    except Exception as se:
+                        sell_errors.append(f"⚠️ `{sym}`: `{se}`")
+
+                # ── مرحلة 2: زيادة كل عملة < $2 → بيع $2 من الأكبر ─────────
+                # مثال: 10 عملات × 11$ والهدف 10$ — زيادة 1$ فقط لكل عملة
+                # نبيع $2 من 5 عملات (الأكبر قيمة) فنجمع $10 المطلوب
+                if collected < needed_usdt:
+                    still_needed = round(needed_usdt - collected, 4)
+                    for cd in sorted(coin_data, key=lambda x: x["val"], reverse=True):
+                        if still_needed <= 0:
+                            break
+                        sym, bal, price, val = cd["sym"], cd["bal"], cd["price"], cd["val"]
+                        if val < MIN_SELL or price <= 0:
+                            continue
+                        # بيع بالحد الأدنى ($2) من كل عملة حتى نجمع المطلوب
+                        sell_val = max(MIN_SELL, round(min(still_needed * 1.02, MIN_SELL), 4))
+                        sell_val = min(sell_val, val)   # لا تتجاوز ما تملك
+                        if sell_val < MIN_SELL:
+                            continue
+                        sell_qty = min(round((sell_val / price) * 1.01, 8), bal)
+                        try:
+                            res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", sell_qty)
+                            sell_lines.append(
+                                f"🔴 بيع $2 من `{sym}` (حد أدنى) | Order: `{res.get('orderId', '—')}`"
+                            )
+                            still_needed -= sell_val
+                            collected    += sell_val
+                        except Exception as se:
+                            sell_errors.append(f"⚠️ `{sym}`: `{se}`")
 
             # ── انتظر تسوية الأوامر ثم اشترِ العملة الجديدة ───────────────
             if sell_lines:
@@ -1815,55 +1850,28 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
             fresh    = await asyncio.to_thread(_get_balances_fn)
             usdt_now = round(fresh.get("USDT", 0.0), 2)
+            spend    = round(min(usdt_now, new_target), 2)
 
-            # ── احتياطي: المحفظة متوازنة لكن الزيادة لكل عملة < $1 ──────────
-            # يحدث عندما المحفظة صغيرة أو كل العملات متساوية تماماً.
-            # الحل: نبيع المبلغ المطلوب من أكبر العملة حتى نجمع الهدف.
-            if not sell_lines and usdt_now < 1.0 and new_target >= 1.0:
-                needed_usdt = round(new_target - usdt_now, 4)
-                sorted_coins = sorted(coin_data, key=lambda x: x["val"], reverse=True)
-                for cd in sorted_coins:
-                    if needed_usdt <= 0:
-                        break
-                    sym2, bal2, price2, val2 = cd["sym"], cd["bal"], cd["price"], cd["val"]
-                    if val2 < 1.0 or price2 <= 0:
-                        continue
-                    sell_val = round(min(needed_usdt * 1.02, val2), 4)
-                    if sell_val < 1.0:
-                        sell_val = min(1.1, val2)
-                    if sell_val < 1.0:
-                        continue
-                    sell_qty2 = min(round((sell_val / price2) * 1.01, 8), bal2)
-                    try:
-                        res2 = await asyncio.to_thread(_sell_fn, f"{sym2}USDT", sell_qty2)
-                        sell_lines.append(
-                            f"🔴 بيع احتياطي من `{sym2}`: `{sell_val:.2f}$` | Order: `{res2.get('orderId', '—')}`"
-                        )
-                        needed_usdt -= sell_val
-                    except Exception as se2:
-                        sell_errors.append(f"⚠️ احتياطي `{sym2}`: `{se2}`")
-
-                if sell_lines:
-                    await asyncio.sleep(2)
-                    fresh    = await asyncio.to_thread(_get_balances_fn)
-                    usdt_now = round(fresh.get("USDT", 0.0), 2)
-
-            spend = round(min(usdt_now, new_target), 2)
-
-            if spend >= 1.0:
+            if spend >= MIN_SELL:
                 try:
                     res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", spend)
                     buy_line = f"🟢 شراء `{new_sym}`: `{spend:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
                 except Exception as be:
                     buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
+            elif usdt_now >= MIN_SELL:
+                try:
+                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", round(usdt_now, 2))
+                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_now:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
+                except Exception as be:
+                    buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
             elif usdt_now > 0:
                 buy_line = (
-                    f"⚠️ USDT المتاح `{usdt_now:.2f}$` أقل من الحد ($1) حتى بعد المحاولة.\n"
+                    f"⚠️ USDT المتاح `{usdt_now:.2f}$` أقل من الحد الأدنى ($2).\n"
                     "سيتولى بوت المحفظة الشراء في الدورة القادمة."
                 )
             else:
                 buy_line = (
-                    f"ℹ️ إجمالي المحفظة صغير جداً لشراء `{new_sym}` (الحد الأدنى $1).\n"
+                    f"ℹ️ المحفظة صغيرة جداً لشراء `{new_sym}` (الحد الأدنى $2).\n"
                     "أضف USDT يدوياً أو سيتولى البوت التوزيع لاحقاً."
                 )
 
