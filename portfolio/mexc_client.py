@@ -101,11 +101,36 @@ class MEXCClient:
 
         Use this instead of calling get_asset_balance() per asset to avoid
         making one API request per asset (N+1 pattern).
+        NOTE: returns only FREE (unlocked) balance. Use get_all_total_balances()
+        when you need to include quantities locked in open orders.
         """
         return {
             a["asset"].upper(): float(a.get("free", 0))
             for a in self.get_spot_assets()
         }
+
+    def get_all_total_balances(self) -> dict[str, float]:
+        """Return a symbol→(free+locked) balance map from a single API call.
+
+        Use this when selling — coins locked in open stop-loss or limit orders
+        appear as free=0 in get_all_balances() and would be silently skipped.
+        """
+        return {
+            a["asset"].upper(): float(a.get("free", 0)) + float(a.get("locked", 0))
+            for a in self.get_spot_assets()
+        }
+
+    def cancel_all_open_orders(self, symbol: str) -> None:
+        """Cancel all open orders for a symbol (frees locked quantities).
+
+        Called before selling so that locked quantities become available for
+        a market sell. Errors are logged but do not raise.
+        """
+        try:
+            self._delete("/api/v3/openOrders", {"symbol": symbol})
+            log.info("Cancelled all open orders for %s", symbol)
+        except Exception as e:
+            log.warning("cancel_all_open_orders(%s) failed: %s", symbol, e)
 
     def get_asset_balance(self, symbol: str) -> float:
         """Return free (available) balance for a single asset (e.g. 'BTC').
