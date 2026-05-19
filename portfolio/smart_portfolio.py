@@ -495,6 +495,54 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
         else:
             details.append(entry)
 
+    # ── المرحلة الثانية: تمويل الشراء من عملات ذات فائض صغير (<$2) ─────────
+    # المشكلة: عندما تحتاج عملة شراءً كبيراً (مثل $8) لكن كل عملة أخرى لديها
+    # فائض صغير ($1-1.5) لا يكفي لتجاوز حد MEXC الأدنى $2 —
+    # الحل: نبيع الحد الأدنى $2 من أكثر العملات فائضاً بالتسلسل حتى نجمع التمويل.
+    if buys:
+        total_buy_needed = round(sum(b["diff"] for b in buys), 2)
+        total_sell_avail = round(sum(s["diff"] for s in sells), 2)
+        usdt_avail       = round(free_usdt, 2)
+        extra_needed     = round(total_buy_needed - total_sell_avail - usdt_avail, 2)
+
+        if extra_needed > 0:
+            already_queued = {s["sym"] for s in sells} | {b["sym"] for b in buys}
+            # ترتيب العملات بالفائض من الأكبر للأصغر لبيع الأعلى فائضاً أولاً
+            phase2 = []
+            for a in assets_cfg:
+                sym = a["symbol"]
+                if sym in already_queued or sym.upper() in exclude_symbols or sym == "USDT":
+                    continue
+                excess = round(actuals[sym]["value_usdt"] - (effective_total * a["allocation_pct"] / 100), 2)
+                price  = actuals[sym]["price"]
+                val    = actuals[sym]["value_usdt"]
+                if excess > 0 and price > 0 and val > _MIN_ORDER * 2:
+                    phase2.append({"sym": sym, "excess": excess, "value": val,
+                                   "price": price, "alloc": a["allocation_pct"]})
+            phase2.sort(key=lambda x: x["excess"], reverse=True)
+
+            for c2 in phase2:
+                if extra_needed <= 0:
+                    break
+                sym      = c2["sym"]
+                sell_val = min(_MIN_ORDER, round(c2["value"] - _MIN_ORDER, 2))
+                if sell_val < _MIN_ORDER:
+                    continue
+                entry_p2 = {
+                    "symbol":     sym,
+                    "target_pct": c2["alloc"],
+                    "actual_pct": round(c2["value"] / effective_total * 100, 2) if effective_total else 0,
+                    "deviation":  round(c2["excess"] / effective_total * 100, 2) if effective_total else 0,
+                    "diff_usdt":  sell_val,
+                    "action":     "SKIP",
+                }
+                sells.append({"sym": sym, "diff": sell_val, "price": c2["price"], "entry": entry_p2})
+                extra_needed = round(extra_needed - sell_val, 2)
+                log.info(
+                    "Phase-2 sell: %s %.2f$ (فائض=%.2f$ | مطلوب متبقٍ=%.2f$)",
+                    sym, sell_val, c2["excess"], extra_needed,
+                )
+
     # ── Sells first — بيع الزيادة مع ضمان $2 الحد الأدنى لـ MEXC ────────
     for s in sells:
         sym, entry = s["sym"], s["entry"]
