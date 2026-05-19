@@ -1,9 +1,11 @@
 """
 Interactive menu for Grid Bot — /menu command with inline keyboards.
+Includes 15m RSI Divergence Monitor controls.
 """
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Optional
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -45,6 +47,20 @@ async def _deny(update: Update) -> None:
         await update.callback_query.answer("⛔ غير مصرح.", show_alert=True)
 
 
+def _fmt(v: float) -> str:
+    if v >= 1000:  return f"{v:,.2f}"
+    if v >= 1:     return f"{v:.4f}"
+    return f"{v:.6f}"
+
+
+def _elapsed(dt: datetime) -> str:
+    diff = datetime.now(tz=timezone.utc) - dt
+    m = int(diff.total_seconds() // 60)
+    if m < 60:
+        return f"{m}د"
+    return f"{m // 60}س {m % 60}د"
+
+
 def _main_menu_text(ctx=None) -> str:
     engine  = ctx.bot_data.get("engine") if ctx and hasattr(ctx, "bot_data") else None
     symbols = engine.active_symbols() if engine else []
@@ -66,11 +82,14 @@ def _main_menu_text(ctx=None) -> str:
     )
 
 
-def _kb_main() -> InlineKeyboardMarkup:
+def _kb_main(ctx=None) -> InlineKeyboardMarkup:
+    monitor = ctx.bot_data.get("div_monitor") if ctx and hasattr(ctx, "bot_data") else None
+    div_status = "🟢 دايفرجنس نشط" if (monitor and monitor.is_running) else "📡 مراقبة الدايفرجنس"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🚀 شبكة جديدة",    callback_data="menu:grid"),
          InlineKeyboardButton("📊 إدارة الشبكات", callback_data="menu:manage")],
         [InlineKeyboardButton("💼 المحافظ الذكية", callback_data="portfolio:home")],
+        [InlineKeyboardButton(div_status,           callback_data="menu:div")],
     ])
 
 
@@ -80,8 +99,48 @@ def _kb_back() -> InlineKeyboardMarkup:
     ]])
 
 
+def _kb_div(monitor) -> InlineKeyboardMarkup:
+    """Divergence monitor submenu keyboard."""
+    if monitor and monitor.is_running:
+        toggle_btn = InlineKeyboardButton("🔴 إيقاف المراقبة",  callback_data="menu:div_stop")
+    else:
+        toggle_btn = InlineKeyboardButton("🟢 تشغيل المراقبة",  callback_data="menu:div_start")
+
+    signals = monitor.signal_count() if monitor else 0
+    sig_label = f"📋 الإشارات النشطة ({signals})" if signals > 0 else "📋 الإشارات النشطة"
+
+    return InlineKeyboardMarkup([
+        [toggle_btn],
+        [InlineKeyboardButton(sig_label, callback_data="menu:div_signals")],
+        [InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="menu:back")],
+    ])
+
+
+def _div_home_text(monitor) -> str:
+    if not monitor:
+        return "❌ المراقب غير مُهيأ"
+    status = "🟢 *يعمل الآن*" if monitor.is_running else "🔴 *متوقف*"
+    sigs   = monitor.signal_count()
+    return (
+        "📡 *مراقبة دايفرجنس RSI — ١٥ دقيقة*\n"
+        "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n"
+        f"  الحالة:         {status}\n"
+        f"  عملات مراقبة:  *٢٠٠*\n"
+        f"  الفريم:         *١٥ دقيقة*\n"
+        f"  إشارات نشطة:   *{sigs}*\n"
+        "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n"
+        "🎯 *الدخول:*  دايفرجنس RSI صاعد\n"
+        "🚪 *الخروج:*  RSI ≥ 75 (تشبع شرائي)\n"
+        "⛔ *ستوب:*    لا يوجد"
+    )
+
+
 async def _edit(query, text: str, kb: InlineKeyboardMarkup) -> None:
-    await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    await query.edit_message_text(
+        text, reply_markup=kb,
+        parse_mode=ParseMode.MARKDOWN,
+        disable_web_page_preview=True,
+    )
 
 
 async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -89,20 +148,22 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return await _deny(update)
     await update.message.reply_text(
         _main_menu_text(ctx),
-        reply_markup=_kb_main(),
+        reply_markup=_kb_main(ctx),
         parse_mode=ParseMode.MARKDOWN,
     )
 
 
 async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
-    query = update.callback_query
+    query  = update.callback_query
     await query.answer()
     action = query.data.split(":")[1]
 
+    # ── Main menu back ────────────────────────────────────────────────────
     if action == "back":
-        await _edit(query, _main_menu_text(ctx), _kb_main())
+        await _edit(query, _main_menu_text(ctx), _kb_main(ctx))
         return ConversationHandler.END
 
+    # ── Grid setup ────────────────────────────────────────────────────────
     if action == "grid":
         await _edit(query,
             "🚀 *شبكة جديدة*\n\nأرسل اسم العملة (مثال: `BTC` أو `SOLUSDT`):",
@@ -122,6 +183,93 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
         await _edit(query, "📊 *اختر الشبكة للمتابعة والإدارة:*", InlineKeyboardMarkup(rows))
         return None
 
+    # ── Divergence monitor home ───────────────────────────────────────────
+    if action == "div":
+        monitor = ctx.bot_data.get("div_monitor")
+        await _edit(query, _div_home_text(monitor), _kb_div(monitor))
+        return None
+
+    if action == "div_start":
+        monitor = ctx.bot_data.get("div_monitor")
+        if not monitor:
+            await query.answer("❌ المراقب غير متاح.", show_alert=True)
+            return None
+        if monitor.is_running:
+            await query.answer("المراقب يعمل بالفعل!", show_alert=False)
+        else:
+            await monitor.start()
+            await query.answer("✅ تم تشغيل المراقبة", show_alert=False)
+        await _edit(query, _div_home_text(monitor), _kb_div(monitor))
+        return None
+
+    if action == "div_stop":
+        monitor = ctx.bot_data.get("div_monitor")
+        if not monitor:
+            await query.answer("❌ المراقب غير متاح.", show_alert=True)
+            return None
+        if not monitor.is_running:
+            await query.answer("المراقب متوقف بالفعل.", show_alert=False)
+        else:
+            await monitor.stop()
+            await query.answer("⏹️ تم إيقاف المراقبة", show_alert=False)
+        await _edit(query, _div_home_text(monitor), _kb_div(monitor))
+        return None
+
+    if action == "div_signals":
+        monitor = ctx.bot_data.get("div_monitor")
+        if not monitor:
+            await query.answer("❌ المراقب غير متاح.", show_alert=True)
+            return None
+
+        signals = monitor.get_signals()
+        if not signals:
+            await _edit(query,
+                "📋 *الإشارات النشطة*\n"
+                "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n"
+                "_لا توجد إشارات دايفرجنس نشطة حالياً_\n\n"
+                "_المراقب يتفحص كل 5 دقائق_",
+                InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🔙 رجوع", callback_data="menu:div")
+                ]]),
+            )
+            return None
+
+        medals = ["🥇","🥈","🥉"] + ["🔹"] * 50
+        lines  = [
+            "📋 *الإشارات النشطة*",
+            "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬",
+            "",
+        ]
+        for i, (sym, sig) in enumerate(signals.items()):
+            token   = sym.replace("USDT","")
+            rsi_now = monitor.get_rsi(sym)
+            elapsed = _elapsed(sig["entry_time"])
+            rlo1    = sig["rsi_lo1"]
+            rlo2    = sig["rsi_lo2"]
+            entry   = sig["entry_price"]
+            tv      = f"https://www.tradingview.com/chart/?symbol=MEXC:{sym}"
+            lines.append(
+                f"{medals[i]} *{token}*  ·  منذ *{elapsed}*\n"
+                f"     💰 دخول: `${_fmt(entry)}`\n"
+                f"     📊 RSI div: `{rlo1:.0f}→{rlo2:.0f}`  ·  الآن `{rsi_now:.0f}`\n"
+                f"     [📈 TradingView]({tv})"
+            )
+            if i < len(signals) - 1:
+                lines.append("")
+
+        lines += [
+            "", "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬",
+            "_خروج تلقائي عند RSI ≥ 75_",
+        ]
+
+        await _edit(query, "\n".join(lines),
+            InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔄 تحديث", callback_data="menu:div_signals"),
+                InlineKeyboardButton("🔙 رجوع",  callback_data="menu:div"),
+            ]])
+        )
+        return None
+
     return None
 
 
@@ -139,7 +287,7 @@ async def _cb_gridstop(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         pnl_icon = "📈" if (pnl or 0) >= 0 else "📉"
         await _edit(query,
             f"🛑 *تم إيقاف الشبكة*\n\n🪙 الزوج: `{symbol}`\n{pnl_icon} الربح / الخسارة: {pnl_str}",
-            _kb_main(),
+            _kb_main(ctx),
         )
     except Exception as exc:
         await _edit(query, f"❌ خطأ في الإيقاف: `{exc}`", _kb_back())
@@ -242,7 +390,7 @@ async def _recv_grid_lower_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
             f"🪙 `{pair}` | 💵 `{amount:.0f} USDT` | 🔢 `{count}+{count}` أوامر\n"
             f"📈 `+{upper_pct}%` | 📉 `-{pct}%`\n\n"
             "البوت يراقب السوق تلقائياً.",
-            reply_markup=_kb_main(), parse_mode=ParseMode.MARKDOWN,
+            reply_markup=_kb_main(ctx), parse_mode=ParseMode.MARKDOWN,
         )
     except Exception as exc:
         await update.message.reply_text(f"❌ فشل: `{exc}`", parse_mode=ParseMode.MARKDOWN)
@@ -314,7 +462,7 @@ async def _cb_adjinv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional
             await engine.adjust_investment(symbol, new_amount)
             await _edit(query,
                 f"✅ *تم تعديل الاستثمار*\n\n🪙 `{symbol}` | 💵 `{new_amount:.2f} USDT`",
-                _kb_main(),
+                _kb_main(ctx),
             )
         except Exception as exc:
             await _edit(query, f"❌ خطأ: `{exc}`", _kb_back())
@@ -339,7 +487,7 @@ async def _recv_adjust_inv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
         await engine.adjust_investment(symbol, new_amount)
         await update.message.reply_text(
             f"✅ *تم تعديل الاستثمار*\n\n🪙 `{symbol}` | 💵 `{new_amount:.2f} USDT`",
-            reply_markup=_kb_main(), parse_mode=ParseMode.MARKDOWN,
+            reply_markup=_kb_main(ctx), parse_mode=ParseMode.MARKDOWN,
         )
     except Exception as exc:
         await update.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN)
