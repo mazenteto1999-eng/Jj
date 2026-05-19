@@ -53,6 +53,7 @@ _delete_portfolio_fn: Callable  = lambda pid: None
 _buy_fn:              Callable = lambda symbol, usdt: {}
 _sell_fn:             Callable = lambda symbol, amount: {}
 _get_balances_fn:     Callable = lambda: {}
+_get_price_fn:        Callable = lambda symbol: 0.0
 
 # SuperTrend injected functions
 _st_start_fn:    Callable = lambda bid: None
@@ -1756,32 +1757,94 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             "⏳ *جاري تنفيذ الصفقات...*",
         )
 
-        # ── شراء العملة الجديدة بالـ USDT الحر المتاح ──────────────────
-        # لا نبيع أجزاء صغيرة من كل عملة لأنها دون حد MEXC ($1 لكل صفقة).
-        # بدلاً من ذلك نستخدم USDT الحر مباشرة، وبوت الـ rebalance سيُعيد
-        # التوزيع تلقائياً في الدورة القادمة (يبيع الزائد ويشتري الناقص).
+        # ── تمويل العملة الجديدة: USDT الحر أولاً، ثم بيع من الأكبر قيمةً ──
+        # لا نبيع أجزاء صغيرة من كل عملة (دون $1 الحد الأدنى لـ MEXC).
+        # بدلاً من ذلك: نستخدم USDT الحر، وإذا لم يكفِ نبيع من
+        # العملة/العملات الأكبر قيمةً لنجمع المبلغ المطلوب.
         sell_lines, sell_errors = [], []
+        buy_line = ""
         try:
             balances  = await asyncio.to_thread(_get_balances_fn)
             usdt_free = round(balances.get("USDT", 0.0), 2)
 
-            buy_line = ""
-            if usdt_free >= 1.0:
+            # احسب قيمة كل عملة بالـ USDT لمعرفة الترتيب
+            coin_values: list[tuple[str, float, float]] = []  # (sym, qty, val_usdt)
+            total_value = float(usdt_free)
+            for a in assets:
+                sym = a["symbol"]
+                if sym == new_sym or sym == "USDT":
+                    continue
+                bal = balances.get(sym.upper(), 0.0)
+                if bal <= 0:
+                    continue
                 try:
-                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", usdt_free)
-                    buy_line = f"🟢 شراء `{new_sym}`: `{usdt_free:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
-                except Exception as be:
-                    buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
+                    price = await asyncio.to_thread(_get_price_fn, f"{sym}USDT")
+                    val   = round(bal * price, 4)
+                except Exception:
+                    price, val = 0.0, 0.0
+                coin_values.append((sym, bal, val))
+                total_value += val
+
+            # الهدف: نصيب العملة الجديدة = total / n
+            target_usdt = round(total_value / n, 2) if total_value > 0 else 0.0
+            needed      = max(0.0, round(target_usdt - usdt_free, 2))
+
+            if needed < 1.0:
+                # USDT الحر يكفي — اشتر مباشرة
+                spend = round(min(usdt_free, target_usdt), 2) if target_usdt >= 1.0 else usdt_free
+                if spend >= 1.0:
+                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", spend)
+                    buy_line = f"🟢 شراء `{new_sym}`: `{spend:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
+                else:
+                    buy_line = f"ℹ️ الهدف `{target_usdt:.2f}$` صغير جداً — بوت المحفظة سيتولى التوزيع."
             else:
-                buy_line = (
-                    f"ℹ️ لا يوجد USDT حر كافٍ (متاح: `{usdt_free:.2f}`).\n"
-                    f"سيُمول بوت المحفظة `{new_sym}` تلقائياً في دورة إعادة التوازن القادمة."
-                )
+                # نحتاج بيع — رتّب العملات تنازلياً حسب القيمة وابيع من الأكبر
+                coin_values.sort(key=lambda x: x[2], reverse=True)
+                remaining = needed
+                for sym, bal, val in coin_values:
+                    if remaining <= 0:
+                        break
+                    if val < 1.0:
+                        continue  # قيمة أقل من $1، لا يمكن بيعها
+                    # كم نبيع من هذه العملة؟ (نسبة من قيمتها، مع buffer 10%)
+                    sell_frac = min(1.0, (remaining / val) * 1.1) if val > 0 else 1.0
+                    sell_qty  = round(bal * sell_frac, 8)
+                    sell_val  = val * sell_frac
+                    # تأكد من أن قيمة البيع >= $1
+                    if sell_val < 1.0:
+                        sell_qty = bal
+                        sell_val = val
+                    if sell_val < 1.0:
+                        continue
+                    try:
+                        res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", sell_qty)
+                        sell_lines.append(
+                            f"🔴 بيع `{sym}`: `{sell_qty:.6f}` | Order: `{res.get('orderId', '—')}`"
+                        )
+                        remaining -= sell_val
+                    except Exception as se:
+                        sell_errors.append(f"⚠️ `{sym}`: `{se}`")
+
+                if sell_lines:
+                    await asyncio.sleep(2)
+                    fresh    = await asyncio.to_thread(_get_balances_fn)
+                    usdt_now = round(fresh.get("USDT", 0.0), 2)
+                    if usdt_now >= 1.0:
+                        try:
+                            res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", usdt_now)
+                            buy_line = f"🟢 شراء `{new_sym}`: `{usdt_now:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
+                        except Exception as be:
+                            buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
+                    else:
+                        buy_line = f"⚠️ USDT بعد البيع غير كافٍ (متاح: `{usdt_now:.2f}`)"
+                else:
+                    buy_line = (
+                        f"ℹ️ لم يُمكن تمويل `{new_sym}` (قيم العملات أقل من $1).\n"
+                        f"سيتولى بوت المحفظة التوزيع في الدورة القادمة."
+                    )
 
         except Exception as e:
-            sell_lines  = []
-            sell_errors = [f"❌ فشل جلب الأرصدة: `{e}`"]
-            buy_line    = ""
+            sell_errors = [f"❌ فشل: `{e}`"]
 
         lines = sell_lines + sell_errors + ([buy_line] if buy_line else [])
         summary = "\n".join(lines) if lines else "ℹ️ لم تُنفَّذ أي صفقات."
@@ -1975,6 +2038,7 @@ def run_bot(
     buy_fn:               Callable,
     sell_fn:              Callable,
     get_balances_fn:      Callable,
+    get_price_fn:         Callable = lambda symbol: 0.0,
     update_portfolio_fn:  Callable = lambda pid, cfg: None,
     # backward-compat — unused
     get_status_fn:        Callable = lambda: {},
@@ -1993,7 +2057,7 @@ def run_bot(
 ) -> None:
     global _start_fn, _stop_fn, _rebalance_fn, _list_portfolios
     global _is_running_fn, _get_portfolio_fn, _save_portfolio_fn
-    global _update_portfolio_fn, _buy_fn, _sell_fn, _get_balances_fn
+    global _update_portfolio_fn, _buy_fn, _sell_fn, _get_balances_fn, _get_price_fn
     global _st_start_fn, _st_stop_fn, _st_is_running, _st_create_fn
     global _st_get_fn, _st_list_fn, _st_update_fn, _st_delete_fn
     global _st_signals_fn, _st_loop_info_fn
@@ -2009,6 +2073,7 @@ def run_bot(
     _buy_fn               = buy_fn
     _sell_fn              = sell_fn
     _get_balances_fn      = get_balances_fn
+    _get_price_fn         = get_price_fn
 
     _st_start_fn     = st_start_fn
     _st_stop_fn      = st_stop_fn
