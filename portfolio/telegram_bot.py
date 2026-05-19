@@ -1815,7 +1815,40 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
             fresh    = await asyncio.to_thread(_get_balances_fn)
             usdt_now = round(fresh.get("USDT", 0.0), 2)
-            spend    = round(min(usdt_now, new_target), 2)
+
+            # ── احتياطي: المحفظة متوازنة لكن الزيادة لكل عملة < $1 ──────────
+            # يحدث عندما المحفظة صغيرة أو كل العملات متساوية تماماً.
+            # الحل: نبيع المبلغ المطلوب من أكبر العملة حتى نجمع الهدف.
+            if not sell_lines and usdt_now < 1.0 and new_target >= 1.0:
+                needed_usdt = round(new_target - usdt_now, 4)
+                sorted_coins = sorted(coin_data, key=lambda x: x["val"], reverse=True)
+                for cd in sorted_coins:
+                    if needed_usdt <= 0:
+                        break
+                    sym2, bal2, price2, val2 = cd["sym"], cd["bal"], cd["price"], cd["val"]
+                    if val2 < 1.0 or price2 <= 0:
+                        continue
+                    sell_val = round(min(needed_usdt * 1.02, val2), 4)
+                    if sell_val < 1.0:
+                        sell_val = min(1.1, val2)
+                    if sell_val < 1.0:
+                        continue
+                    sell_qty2 = min(round((sell_val / price2) * 1.01, 8), bal2)
+                    try:
+                        res2 = await asyncio.to_thread(_sell_fn, f"{sym2}USDT", sell_qty2)
+                        sell_lines.append(
+                            f"🔴 بيع احتياطي من `{sym2}`: `{sell_val:.2f}$` | Order: `{res2.get('orderId', '—')}`"
+                        )
+                        needed_usdt -= sell_val
+                    except Exception as se2:
+                        sell_errors.append(f"⚠️ احتياطي `{sym2}`: `{se2}`")
+
+                if sell_lines:
+                    await asyncio.sleep(2)
+                    fresh    = await asyncio.to_thread(_get_balances_fn)
+                    usdt_now = round(fresh.get("USDT", 0.0), 2)
+
+            spend = round(min(usdt_now, new_target), 2)
 
             if spend >= 1.0:
                 try:
@@ -1825,13 +1858,13 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
                     buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
             elif usdt_now > 0:
                 buy_line = (
-                    f"⚠️ USDT المتاح بعد البيع `{usdt_now:.2f}$` أقل من الحد ($1).\n"
-                    f"سيتولى بوت المحفظة الشراء في الدورة القادمة."
+                    f"⚠️ USDT المتاح `{usdt_now:.2f}$` أقل من الحد ($1) حتى بعد المحاولة.\n"
+                    "سيتولى بوت المحفظة الشراء في الدورة القادمة."
                 )
             else:
                 buy_line = (
-                    f"ℹ️ لا يوجد USDT كافٍ لشراء `{new_sym}`.\n"
-                    f"سيتولى بوت المحفظة التوزيع في الدورة القادمة."
+                    f"ℹ️ إجمالي المحفظة صغير جداً لشراء `{new_sym}` (الحد الأدنى $1).\n"
+                    "أضف USDT يدوياً أو سيتولى البوت التوزيع لاحقاً."
                 )
 
         except Exception as e:
