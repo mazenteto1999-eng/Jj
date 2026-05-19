@@ -499,3 +499,9 @@ def build_menu_handlers() -> list:
         CallbackQueryHandler(_cb_detail,   pattern=r"^detail_"),
         CallbackQueryHandler(_cb_ai_token, pattern=r"^ai_token:"),
     ]
+
+  def register_menu_handlers(app) -> None:
+      """Alias expected by telegram_bot.py — registers all menu handlers on app."""
+      for handler in build_menu_handlers():
+          app.add_handler(handler)
+  
