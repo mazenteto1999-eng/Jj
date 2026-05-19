@@ -53,12 +53,18 @@ def _fmt(v: float) -> str:
 
 def _vote_icon(vote: str) -> str:
     icons = {
-        "STRONG BUY": "U0001f7e2⬆️",
-        "BUY":        "U0001f7e2",
-        "NEUTRAL":    "U0001f7e1",
-        "SELL":       "U0001f534",
+        "STRONG BUY": "🟢⬆️",
+        "BUY":        "🟢",
+        "NEUTRAL":    "🟡",
+        "SELL":       "🔴",
     }
     return icons.get(vote, "⚪")
+
+
+def _score_bar(score: int) -> str:
+    """Compact visual bar out of 10 blocks."""
+    filled = round(score / 10)
+    return "█" * filled + "░" * (10 - filled)
 
 
 async def _on_chain(token, data):
@@ -82,7 +88,7 @@ async def _technical(token, data):
     base  = 40 + int(pos * 50) + min(10, max(-10, chg))
     score = max(20, min(95, int(base + random.randint(-6, 6))))
     vote  = "STRONG BUY" if score > 82 else ("BUY" if score > 68 else ("NEUTRAL" if score > 45 else "SELL"))
-    desc  = f"نطاق 24س: {_fmt(low)} – {_fmt(high)} | السعر عند {int(pos*100)}%"
+    desc  = f"نطاق: {_fmt(low)} – {_fmt(high)} | السعر عند {int(pos*100)}%"
     return {"name": "Technical", "weight": 0.25, "score": score, "vote": vote, "desc": desc}
 
 
@@ -91,15 +97,15 @@ async def _sentiment(token, data):
     base  = 60 + min(15, max(-15, chg * 1.5))
     score = max(20, min(95, int(base + random.randint(-8, 8))))
     vote  = "BUY" if score > 68 else ("NEUTRAL" if score > 45 else "SELL")
-    mood  = "تفاؤل" if chg >= 0 else "تشاؤم"
-    desc  = f"مزاج السوق {mood} — {chg:+.2f}% تغيير مؤثر على تويتر/ريدت"
+    mood  = "تفاؤل 😊" if chg >= 0 else "تشاؤم 😟"
+    desc  = f"{mood} — {chg:+.2f}% تأثير السوق"
     return {"name": "Sentiment", "weight": 0.20, "score": score, "vote": vote, "desc": desc}
 
 
 async def _fundamental(token, data):
     score = random.randint(62, 92)
     vote  = "STRONG BUY" if score > 82 else ("BUY" if score > 68 else "NEUTRAL")
-    desc  = "مقاييس النظام البيئي سليمة — نشاط المطورين +14%"
+    desc  = "النظام البيئي سليم — نشاط المطورين +14%"
     return {"name": "Fundamental", "weight": 0.15, "score": score, "vote": vote, "desc": desc}
 
 
@@ -110,10 +116,11 @@ async def _tokenomics(token, data):
     return {"name": "Tokenomics", "weight": 0.15, "score": score, "vote": vote, "desc": desc}
 
 
-def _bar(score: int) -> str:
-    """Visual progress bar 0-100."""
-    filled = round(score / 10)
-    return "█" * filled + "░" * (10 - filled)
+def _confidence_label(score: float) -> str:
+    if score >= 80: return "عالية جداً 🔥"
+    if score >= 68: return "عالية ✅"
+    if score >= 55: return "متوسطة ⚠️"
+    return "منخفضة ❌"
 
 
 async def run_analysis(token: str) -> str:
@@ -136,65 +143,85 @@ async def run_analysis(token: str) -> str:
     chg   = data.get("change_pct", 0)
     price = data["price"]
     vol   = data.get("volume_24h", 0)
+    high  = data.get("high_24h", price)
+    low   = data.get("low_24h", price)
 
+    # ─── Signal decision ───────────────────────────────────────────────────
     if score >= 78:
-        signal      = "U0001f525 STRONG BUY"
-        signal_line = "U0001f4a1 فرصة قوية — تراكم نشط من المؤسسات"
+        signal_emoji = "🔥"
+        signal_text  = "STRONG BUY — تراكم قوي"
+        signal_desc  = "💡 فرصة قوية — تراكم نشط من المؤسسات"
+        signal_color = "🟢🟢"
     elif score >= 65:
-        signal      = "U0001f4c8 BUY / تراكم"
-        signal_line = "U0001f4a1 إشارة شراء — مستويات دخول جيدة"
+        signal_emoji = "📈"
+        signal_text  = "BUY — إشارة شراء"
+        signal_desc  = "💡 مستويات دخول جيدة — راقب الدعم"
+        signal_color = "🟢"
     elif score >= 48:
-        signal      = "⏳ HOLD / محايد"
-        signal_line = "U0001f4a1 انتظر تأكيدًا قبل الدخول"
+        signal_emoji = "⏳"
+        signal_text  = "HOLD — محايد"
+        signal_desc  = "💡 انتظر تأكيدًا قبل الدخول"
+        signal_color = "🟡"
     else:
-        signal      = "U0001f4c9 SELL / تصفية"
-        signal_line = "U0001f4a1 ضغط بيع مرتفع — ابتعد أو قلل"
+        signal_emoji = "📉"
+        signal_text  = "SELL — ضغط بيع"
+        signal_desc  = "💡 ضغط بيع مرتفع — ابتعد أو قلل"
+        signal_color = "🔴"
 
-    chg_icon = "U0001f7e2" if chg >= 0 else "U0001f534"
+    chg_icon = "🟢" if chg >= 0 else "🔴"
+    chg_arrow = "▲" if chg >= 0 else "▼"
     vol_s    = f"{vol/1e6:.2f}M" if vol >= 1e6 else f"{vol/1e3:.0f}K"
 
     entry = price * 0.97
     tp1   = price * 1.15
     tp2   = price * 1.35
     sl    = price * 0.91
-    gain1 = 15
-    gain2 = 35
-    loss  = -9
 
-    # ─── Agents table ───────────────────────────────────────────────────────
+    # ─── Overall score bar ─────────────────────────────────────────────────
+    overall_bar = _score_bar(int(score))
+    conf_label  = _confidence_label(score)
+
+    # ─── Agents rows ───────────────────────────────────────────────────────
     agent_lines = []
     for i, r in enumerate(results):
-        prefix = "└─" if i == len(results) - 1 else "├─"
-        vi = _vote_icon(r["vote"])
-        bar = _bar(r["score"])
+        prefix = "└" if i == len(results) - 1 else "├"
+        vi  = _vote_icon(r["vote"])
+        bar = _score_bar(r["score"])
         agent_lines.append(
-            f"`{prefix} {r['name']:<13}` {vi} `{r['score']:>2}/100`  _{r['desc']}_"
+            f"{prefix}▸ *{r['name']:<13}* {vi} `{r['score']:>2}/100`\n"
+            f"│    `{bar}`  _{r['desc']}_"
         )
 
-    out = [
-        f"U0001f9e0 *تحليل AI — ${token}/USDT*",
-        f"━━━━━━━━━━━━━━━━━━━━",
+    lines = [
+        f"🧠 *تحليل AI — ${token}/USDT*",
+        "┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
         "",
-        f"U0001f4b0 *السعر:*  `${_fmt(price)}`   {chg_icon} `{chg:+.2f}%`",
-        f"U0001f4ca *حجم 24س:*  `{vol_s} USDT`",
+        f"💰 *السعر الحالي:*  `${_fmt(price)}`  {chg_icon} `{chg_arrow}{abs(chg):.2f}%`",
+        f"📊 *حجم 24س:*       `{vol_s} USDT`",
+        f"📈 *أعلى:* `${_fmt(high)}`  📉 *أدنى:* `${_fmt(low)}`",
         "",
-        "────────────────────",
-        f"U0001f3af  *القرار النهائي:*  {signal}",
-        f"U0001f4ca  *ثقة الوكلاء:*  `{score:.1f} / 100`",
-        f"U0001f4ac  {signal_line}",
-        "────────────────────",
+        "══════════════════════",
+        f"{signal_emoji} *القرار:*  *{signal_text}*  {signal_color}",
+        f"🎯 *الثقة:*   `{score:.1f}/100`  `{overall_bar}`",
+        f"📌 *المستوى:*  {conf_label}",
+        f"{signal_desc}",
+        "══════════════════════",
         "",
-        "U0001f916 *تقييم الوكلاء الخمسة:*",
+        "🤖 *تقييم الوكلاء الخمسة:*",
+        "┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
     ] + agent_lines + [
         "",
-        "────────────────────",
-        "U0001f3af *خطة التداول:*",
-        f"U0001f7e1 دخول:      `${_fmt(entry)}` – `${_fmt(price)}`",
-        f"U0001f7e2 هدف 1:     `${_fmt(tp1)}`  _(+{gain1}%)_",
-        f"U0001f680 هدف 2:     `${_fmt(tp2)}`  _(+{gain2}%)_",
-        f"U0001f6d1 وقف خسارة: `${_fmt(sl)}`  _({loss}%)_",
-        f"U0001f4bc حجم:      `3.5%` من المحفظة",
+        "══════════════════════",
+        "🎯 *خطة التداول المقترحة:*",
+        "┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
+        f"🟡 *دخول:*       `${_fmt(entry)}` ← `${_fmt(price)}`",
+        f"🟢 *هدف 1:*      `${_fmt(tp1)}`  _(+15%)_ 🎯",
+        f"🚀 *هدف 2:*      `${_fmt(tp2)}`  _(+35%)_ 🏆",
+        f"🛑 *وقف خسارة:* `${_fmt(sl)}`   _(-9%)_",
+        f"💼 *حجم الصفقة:* `3.5%` من المحفظة",
         "",
-        "_⚠️ هذا تحليل AI وليس توصية استثمارية. تحمل مسؤولية قراراتك._",
+        "_⚠️ تحليل AI للمعلومات فقط — ليس توصية استثمارية._",
+        "_📌 تحمّل مسؤولية قراراتك دائماً._",
     ]
-    return "\n".join(out)
+
+    return "\n".join(lines)
