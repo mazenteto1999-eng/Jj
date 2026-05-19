@@ -124,8 +124,19 @@ def _init_portfolio(app: Application) -> None:
         _ptb._update_portfolio_fn = update_portfolio_config
         _ptb._delete_portfolio_fn = delete_portfolio
         _ptb._buy_fn              = lambda sym, usdt: PortfolioMEXCClient().place_market_buy(sym, usdt)
-        _ptb._sell_fn             = lambda sym, amt:  PortfolioMEXCClient().place_market_sell(sym, amt)
-        _ptb._get_balances_fn     = lambda: PortfolioMEXCClient().get_all_balances()
+
+        def _do_sell(sym: str, amt: float) -> dict:
+            """Cancel any open orders first so locked quantities are freed,
+            then place a market sell.  This fixes the case where stop-loss or
+            other limit orders lock the coins so get_all_total_balances() sees
+            them but they are unavailable for a market sell without cancelling."""
+            c = PortfolioMEXCClient()
+            c.cancel_all_open_orders(sym)
+            return c.place_market_sell(sym, amt)
+
+        _ptb._sell_fn         = _do_sell
+        # Use total (free + locked) balances so coins in open orders are visible
+        _ptb._get_balances_fn = lambda: PortfolioMEXCClient().get_all_total_balances()
         _ptb._st_start_fn         = start_supertrend_loop
         _ptb._st_stop_fn          = stop_supertrend_loop
         _ptb._st_is_running       = is_supertrend_running
