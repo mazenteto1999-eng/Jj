@@ -8,6 +8,7 @@ Commands
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Callable
@@ -473,7 +474,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
 
     elif data == "action:balance_all":
         await _edit(query, "⏳ جاري جلب الأرصدة...", _kb_back())
-        text = _fmt_all_balances()
+        text = await asyncio.to_thread(_fmt_all_balances)
         await _edit(query, text, _kb_back())
 
     elif data == "action:portfolios":
@@ -836,10 +837,10 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                 # Try to sell if there is a balance
                 sell_msg = ""
                 try:
-                    balances = _get_balances_fn()
+                    balances = await asyncio.to_thread(_get_balances_fn)
                     bal = balances.get(sym.upper(), 0.0)
                     if bal > 0:
-                        result  = _sell_fn(f"{sym}USDT", bal)
+                        result  = await asyncio.to_thread(_sell_fn, f"{sym}USDT", bal)
                         sell_msg = (
                             f"🔴 بيع: `{bal}` من `{sym}`\n"
                             f"Order ID: `{result.get('orderId', '—')}`\n\n"
@@ -936,7 +937,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         await _edit(query, "⏳ *جاري بيع المحفظة كلها...*", _kb_back(f"portfolio:{pid}"))
         results, errors = [], []
         try:
-            balances = _get_balances_fn()
+            balances = await asyncio.to_thread(_get_balances_fn)
         except Exception as e:
             await _edit(query, f"❌ فشل جلب الأرصدة: `{e}`", _kb_portfolio_detail(pid, _is_running_fn(pid)))
             return
@@ -948,7 +949,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             if bal <= 0:
                 continue
             try:
-                res = _sell_fn(f"{sym}USDT", bal)
+                res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", bal)
                 results.append(f"🔴 `{sym}` — Order ID: `{res.get('orderId', '—')}`")
             except Exception as e:
                 errors.append(f"❌ `{sym}`: `{e}`")
@@ -964,7 +965,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         pid = int(data.split(":")[2])
         await _edit(query, "⏳ *جاري شراء المحفظة وبدء الخدمة...*", _kb_back(f"portfolio:{pid}"))
         try:
-            result = _rebalance_fn(pid)
+            result = await asyncio.to_thread(_rebalance_fn, pid)
             trades = [r for r in result if r.get("action") == "BUY"]
             _start_fn(pid)
             lines = ["✅ *تم الشراء وبدأت الخدمة:*\n"]
@@ -988,7 +989,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         _stop_fn(pid)
         results, errors = [], []
         try:
-            balances = _get_balances_fn()
+            balances = await asyncio.to_thread(_get_balances_fn)
         except Exception as e:
             await _edit(query, f"❌ فشل جلب الأرصدة: `{e}`", _kb_portfolio_detail(pid, False))
             return
@@ -1000,7 +1001,7 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             if bal <= 0:
                 continue
             try:
-                res = _sell_fn(f"{sym}USDT", bal)
+                res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", bal)
                 results.append(f"🔴 `{sym}` — Order ID: `{res.get('orderId', '—')}`")
             except Exception as e:
                 errors.append(f"❌ `{sym}`: `{e}`")
@@ -1707,7 +1708,7 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             return
         await _reply(update, f"⏳ جاري بيع `{amt}` من `{sym}`...")
         try:
-            result = _sell_fn(f"{sym}USDT", amt)
+            result = await asyncio.to_thread(_sell_fn, f"{sym}USDT", amt)
             await _reply(
                 update,
                 f"✅ *تم البيع*\n`{amt}` من `{sym}`\nOrder ID: `{result.get('orderId', '—')}`",
@@ -1719,7 +1720,6 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
     # ── Replace: new symbol ────────────────────────────────────────────────────
     elif state == "await_add_symbol":
-        import asyncio as _asyncio
         new_sym = text.upper().strip()
         pid     = ctx.user_data.get("trade_pid")
         if not new_sym.isalpha():
@@ -1759,7 +1759,7 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         # ── بيع نسبة 1/n من كل عملة موجودة لتمويل الشراء ──────────────
         sell_lines, sell_errors = [], []
         try:
-            balances    = _get_balances_fn()
+            balances    = await asyncio.to_thread(_get_balances_fn)
             usdt_before = balances.get("USDT", 0.0)
 
             for a in assets:
@@ -1771,7 +1771,7 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
                 if sell_qty <= 0:
                     continue
                 try:
-                    res = _sell_fn(f"{sym}USDT", sell_qty)
+                    res = await asyncio.to_thread(_sell_fn, f"{sym}USDT", sell_qty)
                     sell_lines.append(
                         f"🔴 بيع `{sym}`: `{sell_qty:.6f}` | Order: `{res.get('orderId', '—')}`"
                     )
@@ -1779,24 +1779,24 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
                     sell_errors.append(f"⚠️ `{sym}`: `{se}`")
 
             # ── انتظر ثانيتين ليستقر الرصيد ──────────────────────────────
-            await _asyncio.sleep(2)
+            await asyncio.sleep(2)
 
             # ── شراء العملة الجديدة بـ USDT المحرر من البيع ─────────────
-            fresh      = _get_balances_fn()
+            fresh      = await asyncio.to_thread(_get_balances_fn)
             usdt_after = fresh.get("USDT", 0.0)
             usdt_spend = round(usdt_after - usdt_before, 2)
 
             buy_line = ""
             if usdt_spend >= 1.0:
                 try:
-                    res      = _buy_fn(f"{new_sym}USDT", usdt_spend)
+                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", usdt_spend)
                     buy_line = f"🟢 شراء `{new_sym}`: `{usdt_spend:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
                 except Exception as be:
                     buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
             elif usdt_after >= 1.0:
                 # fallback: استخدم كل الـ USDT المتاح
                 try:
-                    res      = _buy_fn(f"{new_sym}USDT", round(usdt_after, 2))
+                    res      = await asyncio.to_thread(_buy_fn, f"{new_sym}USDT", round(usdt_after, 2))
                     buy_line = f"🟢 شراء `{new_sym}`: `{usdt_after:.2f} USDT` | Order: `{res.get('orderId', '—')}`"
                 except Exception as be:
                     buy_line = f"❌ فشل شراء `{new_sym}`: `{be}`"
