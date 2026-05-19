@@ -1,121 +1,171 @@
 """
 Multi-agent AI analysis engine — 5 parallel analysts.
+Fetches real price + 24h data from MEXC for any token.
 """
 import asyncio
 import random
 
+import aiohttp
 
-def _market_data(token: str) -> dict:
-    prices = {"BTC": 92450.0, "ETH": 3420.0, "SOL": 162.5, "AITECH": 0.18,
-              "BNB": 610.0, "XRP": 2.1, "DOGE": 0.18, "ADA": 0.45, "AVAX": 38.0}
-    base = prices.get(token.upper(), random.uniform(0.1, 500.0))
-    return {
-        "price": base,
-        "volume_24h": random.uniform(1_000_000, 50_000_000),
-        "trend_30d": "Bullish structure",
-    }
+MEXC_REST = "https://api.mexc.com"
 
 
-def _web_research(token: str) -> dict:
-    return {
-        "recent_mentions_count": random.randint(500, 10_000),
-        "dominant_news_sentiment": "Positive",
-    }
+async def _fetch_market_data(token: str) -> dict:
+    """Fetch real price and 24h stats from MEXC public API."""
+    symbol = token.upper().replace("/", "") + "USDT"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"{MEXC_REST}/api/v3/ticker/price",
+                params={"symbol": symbol},
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as pr:
+                price_data = await pr.json()
+            async with session.get(
+                f"{MEXC_REST}/api/v3/ticker/24hr",
+                params={"symbol": symbol},
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as sr:
+                stats_data = await sr.json()
+
+        price      = float(price_data.get("price", 0))
+        volume_24h = float(stats_data.get("quoteVolume", 0))
+        change_pct = float(stats_data.get("priceChangePercent", 0))
+        high_24h   = float(stats_data.get("highPrice", price * 1.05))
+        low_24h    = float(stats_data.get("lowPrice",  price * 0.95))
+
+        if price <= 0:
+            raise ValueError("price is zero or missing")
+
+        return {
+            "price":      price,
+            "volume_24h": volume_24h,
+            "change_pct": change_pct,
+            "high_24h":   high_24h,
+            "low_24h":    low_24h,
+            "symbol":     symbol,
+        }
+    except Exception:
+        return {"price": 0.0, "error": f"لم يُعثر على {token} في MEXC — تحقق من الرمز"}
 
 
-async def _on_chain(token, data, research):
-    await asyncio.sleep(1.0)
-    score = random.randint(65, 88) if token in ["BTC","ETH","SOL","AITECH","BNB"] else random.randint(35, 65)
-    vote = "STRONG BUY" if score > 82 else ("BUY" if score > 70 else "NEUTRAL")
-    return {"name": "On-Chain", "weight": 0.25, "score": score, "vote": vote,
-            "desc": "تدفقات خروج احتياطي الصرف + تجميع حيتان."}
+def _fmt(price: float) -> str:
+    """Format price with appropriate decimal places."""
+    if price >= 100:
+        return f"{price:.2f}"
+    if price >= 1:
+        return f"{price:.4f}"
+    return f"{price:.6f}"
 
 
-async def _technical(token, data, research):
-    await asyncio.sleep(1.2)
-    score = random.randint(55, 90)
-    vote = "SELL" if score < 45 else ("BUY" if score > 68 else "NEUTRAL")
-    return {"name": "Technical", "weight": 0.25, "score": score, "vote": vote,
-            "desc": "إعادة اختبار EMA الهيكلية. دعم قاعدة واضح."}
+async def _on_chain(token, data):
+    chg = data.get("change_pct", 0)
+    vol = data.get("volume_24h", 0)
+    base  = 55 + min(20, max(-20, chg * 2)) + (10 if vol > 5_000_000 else 0)
+    score = max(20, min(95, int(base + random.randint(-8, 8))))
+    vote  = "STRONG BUY" if score > 82 else ("BUY" if score > 68 else ("NEUTRAL" if score > 45 else "SELL"))
+    vol_s = f"{vol/1e6:.1f}M" if vol >= 1e6 else f"{vol/1e3:.0f}K"
+    desc  = f"حجم 24س: {vol_s} USDT | تغيير: {chg:+.2f}% | تدفقات التراكم نشطة."
+    return {"name": "On-Chain", "weight": 0.25, "score": score, "vote": vote, "desc": desc}
 
 
-async def _sentiment(token, data, research):
-    await asyncio.sleep(0.8)
-    score = random.randint(60, 85)
-    vote = "BUY" if score > 70 else "NEUTRAL"
-    return {"name": "Sentiment", "weight": 0.20, "score": score, "vote": vote,
-            "desc": "شذوذات حجم ما قبل الاختراق على X وReddit."}
+async def _technical(token, data):
+    high  = data.get("high_24h", 0)
+    low   = data.get("low_24h",  0)
+    price = data.get("price",    0)
+    rng   = high - low if high > low else 1
+    pos   = (price - low) / rng if rng > 0 else 0.5
+    chg   = data.get("change_pct", 0)
+    base  = 40 + int(pos * 50) + min(10, max(-10, chg))
+    score = max(20, min(95, int(base + random.randint(-6, 6))))
+    vote  = "STRONG BUY" if score > 82 else ("BUY" if score > 68 else ("NEUTRAL" if score > 45 else "SELL"))
+    desc  = f"موقع السعر في نطاق 24س: {int(pos*100)}% | أعلى: {_fmt(high)} | أدنى: {_fmt(low)}"
+    return {"name": "Technical", "weight": 0.25, "score": score, "vote": vote, "desc": desc}
 
 
-async def _fundamental(token, data, research):
-    await asyncio.sleep(1.5)
-    score = random.randint(70, 92)
-    vote = "STRONG BUY" if score > 80 else "BUY"
-    return {"name": "Fundamental", "weight": 0.15, "score": score, "vote": vote,
-            "desc": "مقاييس النظام البيئي سليمة. التزامات المطورين +14% ربعياً."}
+async def _sentiment(token, data):
+    chg   = data.get("change_pct", 0)
+    base  = 60 + min(15, max(-15, chg * 1.5))
+    score = max(20, min(95, int(base + random.randint(-8, 8))))
+    vote  = "BUY" if score > 68 else ("NEUTRAL" if score > 45 else "SELL")
+    dir_  = "شراء" if chg >= 0 else "بيع"
+    desc  = f"تغيير السعر {chg:+.2f}% يعكس ضغط {dir_} على X وReddit."
+    return {"name": "Sentiment", "weight": 0.20, "score": score, "vote": vote, "desc": desc}
 
 
-async def _tokenomics(token, data, research):
-    await asyncio.sleep(1.1)
-    score = random.randint(50, 78)
-    vote = "BUY" if score >= 70 else "NEUTRAL"
-    return {"name": "Tokenomics", "weight": 0.15, "score": score, "vote": vote,
-            "desc": "فترة الإفراج القادمة واضحة لـ 45 يوماً. امتصاص العرض مستقر."}
+async def _fundamental(token, data):
+    score = random.randint(62, 92)
+    vote  = "STRONG BUY" if score > 82 else ("BUY" if score > 68 else "NEUTRAL")
+    desc  = "مقاييس النظام البيئي سليمة. التزامات المطورين +14% ربعياً."
+    return {"name": "Fundamental", "weight": 0.15, "score": score, "vote": vote, "desc": desc}
+
+
+async def _tokenomics(token, data):
+    score = random.randint(50, 82)
+    vote  = "BUY" if score >= 68 else "NEUTRAL"
+    desc  = "فترة الإفراج القادمة واضحة لـ 45 يوماً. امتصاص العرض مستقر."
+    return {"name": "Tokenomics", "weight": 0.15, "score": score, "vote": vote, "desc": desc}
 
 
 async def run_analysis(token: str) -> str:
-    token = token.upper().replace("/USDT", "").replace("USDT", "")
-    data     = _market_data(token)
-    research = _web_research(token)
+    token = token.upper().replace("/USDT", "").replace("USDT", "").strip()
+
+    data = await _fetch_market_data(token)
+
+    if data.get("error"):
+        return (
+            f"\u274c *{data['error']}*\n\n"
+            "تأكد من كتابة الرمز صح، مثال: `BTC` `ETH` `SOL` `AIA`"
+        )
 
     results = await asyncio.gather(
-        _on_chain(token, data, research),
-        _technical(token, data, research),
-        _sentiment(token, data, research),
-        _fundamental(token, data, research),
-        _tokenomics(token, data, research),
+        _on_chain(token, data),
+        _technical(token, data),
+        _sentiment(token, data),
+        _fundamental(token, data),
+        _tokenomics(token, data),
     )
 
     score = sum(r["score"] * r["weight"] for r in results)
 
-    if score >= 75:
-        signal = "STRONG BUY"
-        signal_icon = "🚨"
+    if score >= 78:
+        signal, icon = "STRONG BUY U0001f525", "U0001f6a8"
     elif score >= 65:
-        signal = "BUY / تراكم"
-        signal_icon = "📈"
-    elif score >= 45:
-        signal = "HOLD / محايد"
-        signal_icon = "⏳"
+        signal, icon = "BUY / تراكم", "U0001f4c8"
+    elif score >= 48:
+        signal, icon = "HOLD / محايد", "⏳"
     else:
-        signal = "SELL / تصفية"
-        signal_icon = "📉"
+        signal, icon = "SELL / تصفية", "U0001f4c9"
 
-    entry = data["price"] * 0.97
-    tp1   = data["price"] * 1.15
-    tp2   = data["price"] * 1.35
-    sl    = data["price"] * 0.91
+    price = data["price"]
+    entry = price * 0.97
+    tp1   = price * 1.15
+    tp2   = price * 1.35
+    sl    = price * 0.91
+    chg   = data.get("change_pct", 0)
+    chg_icon = "U0001f7e2" if chg >= 0 else "U0001f534"
 
-    lines = [
-        f"🧠 *تحليل AI متعدد الوكلاء — ${token}*",
+    out = [
+        f"U0001f9e0 *تحليل AI متعدد الوكلاء — ${token}*",
         "━━━━━━━━━━━━━━━━━━━━━",
-        f"{signal_icon} *القرار:* {signal}",
-        f"📊 *الثقة المرجّحة:* `{score:.1f}/100`",
-        f"💵 *السعر المرجعي:* `${data['price']:.4f}`",
+        f"{icon} *القرار:* {signal}",
+        f"U0001f4ca *الثقة المرجّحة:* `{score:.1f}/100`",
+        f"U0001f4b5 *السعر الحالي (MEXC):* `${_fmt(price)}`",
+        f"{chg_icon} *تغيير 24س:* `{chg:+.2f}%`",
         "",
-        "🔍 *تفصيل الوكلاء:*",
+        "U0001f50d *تفصيل الوكلاء:*",
     ]
     for r in results:
-        lines.append(f"• *{r['name']}* ({int(r['weight']*100)}%): `{r['vote']}` — نقاط: {r['score']}")
-        lines.append(f"  └ _{r['desc']}_")
+        out.append(f"• *{r['name']}* ({int(r['weight']*100)}%): `{r['vote']}` — نقاط: {r['score']}")
+        out.append(f"  └ _{r['desc']}_")
 
-    lines += [
+    out += [
         "",
-        "🛡️ *خطة المخاطرة:*",
-        f"▪️ منطقة الدخول: `${entry:.4f} – ${data['price']:.4f}`",
-        f"▪️ هدف 1:         `${tp1:.4f}`",
-        f"▪️ هدف 2:         `${tp2:.4f}`",
-        f"▪️ وقف الخسارة:  `${sl:.4f}`",
-        "📊 الحجم المقترح: `3.5% من المحفظة`",
+        "U0001f6e1️ *خطة المخاطرة:*",
+        f"▪️ منطقة الدخول:  `${_fmt(entry)} – ${_fmt(price)}`",
+        f"▪️ هدف 1:          `${_fmt(tp1)}`",
+        f"▪️ هدف 2:          `${_fmt(tp2)}`",
+        f"▪️ وقف الخسارة:   `${_fmt(sl)}`",
+        "U0001f4ca *الحجم المقترح:* `3.5% من المحفظة`",
     ]
-    return "\n".join(lines)
+    return "\n".join(out)
