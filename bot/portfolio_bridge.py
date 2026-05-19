@@ -137,6 +137,7 @@ def _init_portfolio(app: Application) -> None:
         _ptb._sell_fn         = _do_sell
         # Use total (free + locked) balances so coins in open orders are visible
         _ptb._get_balances_fn = lambda: PortfolioMEXCClient().get_all_total_balances()
+        _ptb._get_price_fn    = lambda sym: PortfolioMEXCClient().get_price(sym)
         _ptb._st_start_fn         = start_supertrend_loop
         _ptb._st_stop_fn          = stop_supertrend_loop
         _ptb._st_is_running       = is_supertrend_running
