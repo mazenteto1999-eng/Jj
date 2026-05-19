@@ -19,25 +19,26 @@ from telegram.ext import (
 )
 
 from config.settings import ALLOWED_USER_IDS
+from bot.ai_analysis import run_analysis
 
 logger = logging.getLogger(__name__)
 
-# ── Conversation states ────────────────────────────────────────────────────────
 (
-    AWAIT_GRID_PAIR,       # grid bot: trading pair (free text)
-    AWAIT_GRID_AMOUNT,     # grid bot: investment amount (free text)
-    AWAIT_GRID_COUNT,      # grid bot: number of grids per side (free text)
-    AWAIT_GRID_UPPER_PCT,  # grid bot: upper breakout % before rebuild
-    AWAIT_GRID_LOWER_PCT,  # grid bot: lower breakout % before rebuild
-    AWAIT_ADJUST_INV,      # adjust investment: new amount (free text)
-) = range(6)
+    AWAIT_GRID_PAIR,
+    AWAIT_GRID_AMOUNT,
+    AWAIT_GRID_COUNT,
+    AWAIT_GRID_UPPER_PCT,
+    AWAIT_GRID_LOWER_PCT,
+    AWAIT_ADJUST_INV,
+    AWAIT_AI_TOKEN,
+) = range(7)
 
 POPULAR_PAIRS = [
     "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
     "DOGE/USDT", "ADA/USDT", "AVAX/USDT", "DOT/USDT", "MATIC/USDT",
 ]
 
-# ── Auth ───────────────────────────────────────────────────────────────────────
+AI_TOKENS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX"]
 
 def _authorized(update: Update) -> bool:
     if not ALLOWED_USER_IDS:
@@ -45,28 +46,22 @@ def _authorized(update: Update) -> bool:
     uid = update.effective_user.id if update.effective_user else None
     return uid in ALLOWED_USER_IDS
 
-
 async def _deny(update: Update) -> None:
     if update.message:
         await update.message.reply_text("⛔ غير مصرح لك باستخدام هذا البوت.")
     elif update.callback_query:
         await update.callback_query.answer("⛔ غير مصرح.", show_alert=True)
 
-
-# ── Keyboard builders ──────────────────────────────────────────────────────────
-
 def _main_menu_text(ctx=None) -> str:
     engine  = ctx.bot_data.get("engine") if ctx and hasattr(ctx, "bot_data") else None
     symbols = engine.active_symbols() if engine else []
     active  = len(symbols)
-
     if active:
         status_line = f"🟢 *{active}* شبكة نشطة"
         grids_text  = "\n".join(f"  ▸ `{s}`" for s in symbols)
     else:
         status_line = "⚪ لا توجد شبكات نشطة"
         grids_text  = "  _ابدأ شبكة جديدة من القائمة أدناه_"
-
     return (
         "┌─────────────────────────┐\n"
         "│  🤖  *AI Grid Bot*      │\n"
@@ -77,32 +72,36 @@ def _main_menu_text(ctx=None) -> str:
         "─────────────────────────"
     )
 
-
 def _kb_main() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 شبكة جديدة",            callback_data="menu:grid"),
-         InlineKeyboardButton("📊 إدارة الشبكات",          callback_data="menu:manage")],
-        [InlineKeyboardButton("💼 المحافظ الذكية",          callback_data="portfolio:home")],
+        [InlineKeyboardButton("🚀 شبكة جديدة",    callback_data="menu:grid"),
+         InlineKeyboardButton("📊 إدارة الشبكات",  callback_data="menu:manage")],
+        [InlineKeyboardButton("💼 المحافظ الذكية",  callback_data="portfolio:home")],
+        [InlineKeyboardButton("🧠 تحليل AI",        callback_data="menu:analysis")],
     ])
 
-
-
-
-
-
-
+def _kb_ai_tokens() -> InlineKeyboardMarkup:
+    rows = []
+    for i in range(0, len(AI_TOKENS), 2):
+        row = [InlineKeyboardButton(AI_TOKENS[i], callback_data=f"ai_token:{AI_TOKENS[i]}")]
+        if i + 1 < len(AI_TOKENS):
+            row.append(InlineKeyboardButton(AI_TOKENS[i+1], callback_data=f"ai_token:{AI_TOKENS[i+1]}"))
+        rows.append(row)
+    rows.append([InlineKeyboardButton("✏️ عملة أخرى", callback_data="ai_token:custom")])
+    rows.append([InlineKeyboardButton("🔙 رجوع",       callback_data="menu:back")])
+    return InlineKeyboardMarkup(rows)
 
 def _kb_back() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="menu:back")]])
 
-
-# ── Helper ─────────────────────────────────────────────────────────────────────
+def _kb_back_to_analysis() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 تحليل عملة أخرى", callback_data="menu:analysis")],
+        [InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="menu:back")],
+    ])
 
 async def _edit(query, text: str, kb: InlineKeyboardMarkup) -> None:
     await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
-
-
-# ── /menu command ──────────────────────────────────────────────────────────────
 
 async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _authorized(update):
@@ -112,9 +111,6 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         reply_markup=_kb_main(),
         parse_mode=ParseMode.MARKDOWN,
     )
-
-
-# ── menu: callbacks ────────────────────────────────────────────────────────────
 
 async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
     query = update.callback_query
@@ -159,16 +155,54 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
         await _edit(query, "📊 *اختر الشبكة للمتابعة والإدارة:*", InlineKeyboardMarkup(rows))
         return None
 
+    if action == "analysis":
+        await _edit(query,
+            "🧠 *تحليل AI متعدد الوكلاء*\n\nاختر العملة:",
+            _kb_ai_tokens(),
+        )
+        return ConversationHandler.END
+
     return None
 
+async def _cb_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
+    query = update.callback_query
+    await query.answer()
+    token = query.data.split(":", 1)[1]
+    if token == "custom":
+        await _edit(query,
+            "✏️ *اكتب رمز العملة:*\n\nمثال: `DOGE` أو `ADA` أو `AVAX`",
+            _kb_back(),
+        )
+        return AWAIT_AI_TOKEN
+    await _edit(query, f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*", _kb_back())
+    try:
+        report = await run_analysis(token)
+        await query.message.reply_text(report, parse_mode=ParseMode.MARKDOWN, reply_markup=_kb_back_to_analysis())
+    except Exception as exc:
+        logger.error("AI analysis error: %s", exc)
+        await query.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN, reply_markup=_kb_back())
+    return ConversationHandler.END
 
-# ── grid: callbacks ────────────────────────────────────────────────────────────
+async def _recv_ai_token(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    if not _authorized(update):
+        return ConversationHandler.END
+    token = (update.message.text or "").strip().upper().replace("/USDT", "").replace("USDT", "")
+    if not token:
+        await update.message.reply_text("❌ أرسل رمز عملة صحيح.")
+        return AWAIT_AI_TOKEN
+    await update.message.reply_text(f"⏳ *جاري تشغيل 5 وكلاء AI على {token}...*", parse_mode=ParseMode.MARKDOWN)
+    try:
+        report = await run_analysis(token)
+        await update.message.reply_text(report, parse_mode=ParseMode.MARKDOWN, reply_markup=_kb_back_to_analysis())
+    except Exception as exc:
+        logger.error("AI analysis error: %s", exc)
+        await update.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN)
+    return ConversationHandler.END
 
 async def _cb_grid(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
     query = update.callback_query
     await query.answer()
     action = query.data.split(":", 1)[1]
-
     if action == "new":
         await _edit(query,
             "🚀 *شبكة جديدة*\n\nأرسل اسم العملة (مثال: `BTC` أو `SOLUSDT`):",
@@ -176,10 +210,7 @@ async def _cb_grid(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
         )
         ctx.user_data["grid_step"] = "pair"
         return AWAIT_GRID_PAIR
-
     return None
-
-
 
 async def _cb_gridstop(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -194,22 +225,13 @@ async def _cb_gridstop(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         pnl_str  = f"`{pnl:+.2f} USDT`" if pnl is not None else "غير محدد"
         pnl_icon = "📈" if (pnl or 0) >= 0 else "📉"
         await _edit(query,
-            f"🛑 *تم إيقاف الشبكة*\n\n"
-            f"🪙 الزوج: `{symbol}`\n"
-            f"{pnl_icon} الربح / الخسارة: {pnl_str}",
+            f"🛑 *تم إيقاف الشبكة*\n\n🪙 الزوج: `{symbol}`\n{pnl_icon} الربح / الخسارة: {pnl_str}",
             _kb_main(),
         )
     except Exception as exc:
         await _edit(query, f"❌ خطأ في الإيقاف: `{exc}`", _kb_back())
 
-
-async def _launch_grid(
-    query, ctx,
-    pair: str, amount: float, risk: str,
-    num_grids: int = 3,
-    upper_pct: float = 3.0,
-    lower_pct: float = 3.0,
-) -> None:
+async def _launch_grid(query, ctx, pair, amount, risk, num_grids=3, upper_pct=3.0, lower_pct=3.0) -> None:
     engine = ctx.bot_data.get("engine")
     if not engine:
         await _edit(query, "❌ محرك الشبكة غير متاح.", _kb_back())
@@ -217,32 +239,24 @@ async def _launch_grid(
     risk_labels = {"low": "🟢 منخفض", "medium": "🟡 متوسط", "high": "🔴 مرتفع"}
     try:
         await _edit(query, f"⏳ جاري تشغيل شبكة `{pair}`...", _kb_back())
-        await engine.start(
-            symbol=pair, total_investment=amount, risk=risk,
-            num_grids=num_grids, upper_pct=upper_pct, lower_pct=lower_pct,
-        )
-        ctx.user_data["grid_last_pair"]       = pair
-        ctx.user_data["grid_last_amount"]     = amount
-        ctx.user_data["grid_last_risk"]       = risk
-        ctx.user_data["grid_last_count"]      = num_grids
-        ctx.user_data["grid_last_upper_pct"]  = upper_pct
-        ctx.user_data["grid_last_lower_pct"]  = lower_pct
+        await engine.start(symbol=pair, total_investment=amount, risk=risk,
+            num_grids=num_grids, upper_pct=upper_pct, lower_pct=lower_pct)
+        ctx.user_data.update({
+            "grid_last_pair": pair, "grid_last_amount": amount,
+            "grid_last_risk": risk, "grid_last_count": num_grids,
+            "grid_last_upper_pct": upper_pct, "grid_last_lower_pct": lower_pct,
+        })
         await _edit(query,
             f"✅ *شبكة مُشغَّلة بنجاح*\n\n"
-            f"🪙 الزوج:       `{pair}`\n"
-            f"💵 الاستثمار:   `{amount:.0f} USDT`\n"
-            f"🔢 الأوامر:     `{num_grids}` شراء + `{num_grids}` بيع\n"
-            f"📈 حد علوي:    `+{upper_pct}%`  |  📉 حد سفلي: `-{lower_pct}%`\n"
-            f"⚖️ المخاطرة:    {risk_labels.get(risk, risk)}\n\n"
-            "─────────────────────────\n"
+            f"🪙 الزوج: `{pair}` | 💵 الاستثمار: `{amount:.0f} USDT`\n"
+            f"🔢 الأوامر: `{num_grids}` شراء + `{num_grids}` بيع\n"
+            f"📈 حد علوي: `+{upper_pct}%` | 📉 حد سفلي: `-{lower_pct}%`\n"
+            f"⚖️ المخاطرة: {risk_labels.get(risk, risk)}\n\n"
             "البوت يراقب السوق ويُنفّذ الأوامر تلقائياً.",
             _kb_main(),
         )
     except Exception as exc:
         await _edit(query, f"❌ فشل تشغيل الشبكة: `{exc}`", _kb_back())
-
-
-# ── Free-text input handlers ───────────────────────────────────────────────────
 
 async def _recv_grid_pair(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
@@ -252,175 +266,113 @@ async def _recv_grid_pair(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
     if not pair.endswith("/USDT"):
         pair += "/USDT"
     ctx.user_data["grid_pending_pair"] = pair
-    ctx.user_data["grid_step"] = "amount"
     await update.message.reply_text(
         f"💵 *المبلغ — {pair}*\n\nأرسل مبلغ الاستثمار بـ USDT (مثال: `100`):",
         parse_mode=ParseMode.MARKDOWN,
     )
     return AWAIT_GRID_AMOUNT
 
-
 async def _recv_grid_amount(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
         return ConversationHandler.END
-    text = (update.message.text or "").strip()
     try:
-        amount = float(text)
+        amount = float((update.message.text or "").strip())
         assert amount > 0
     except (ValueError, AssertionError):
-        await update.message.reply_text(
-            "❌ أدخل رقماً موجباً (مثال: `100`)", parse_mode=ParseMode.MARKDOWN
-        )
+        await update.message.reply_text("❌ أدخل رقماً موجباً (مثال: `100`)", parse_mode=ParseMode.MARKDOWN)
         return AWAIT_GRID_AMOUNT
-
     ctx.user_data["grid_pending_amount"] = amount
     pair = ctx.user_data.get("grid_pending_pair", "")
     await update.message.reply_text(
         f"🔢 *عدد الشبكات — {pair} | {amount:.0f} USDT*\n\n"
-        "كم شبكة تريد من كل جانب (شراء + بيع)؟\n"
-        "مثال: `3` يعني 3 أوامر شراء + 3 أوامر بيع = 6 أوامر إجمالاً\n\n"
-        "_النطاق المسموح: 1 إلى 10_",
+        "كم شبكة من كل جانب؟ (1 إلى 10)\nمثال: `3` = 3 شراء + 3 بيع",
         parse_mode=ParseMode.MARKDOWN,
     )
-    ctx.user_data["grid_step"] = "count"
     return AWAIT_GRID_COUNT
-
 
 async def _recv_grid_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
         return ConversationHandler.END
-    text = (update.message.text or "").strip()
     try:
-        count = int(text)
+        count = int((update.message.text or "").strip())
         assert 1 <= count <= 10
     except (ValueError, AssertionError):
-        await update.message.reply_text(
-            "❌ أدخل رقماً صحيحاً بين 1 و 10 (مثال: `3`)",
-            parse_mode=ParseMode.MARKDOWN,
-        )
+        await update.message.reply_text("❌ أدخل رقماً بين 1 و 10", parse_mode=ParseMode.MARKDOWN)
         return AWAIT_GRID_COUNT
-
     ctx.user_data["grid_pending_count"] = count
-    pair   = ctx.user_data.get("grid_pending_pair", "")
-    amount = ctx.user_data.get("grid_pending_amount", 0)
+    pair = ctx.user_data.get("grid_pending_pair", "")
     await update.message.reply_text(
-        f"📈 *نسبة الخروج العلوي — {pair}*\n\n"
-        "كم % فوق السعر الحالي تريد قبل نقل الشبكة للأعلى؟\n"
-        "مثال: `3` يعني لو السعر ارتفع 3% فوق الحد العلوي للشبكة\n\n"
-        "_النطاق المسموح: 0.5 إلى 50_",
+        f"📈 *نسبة الخروج العلوي — {pair}*\n\nكم % فوق السعر قبل نقل الشبكة؟ (0.5–50)\nمثال: `3`",
         parse_mode=ParseMode.MARKDOWN,
     )
-    ctx.user_data["grid_step"] = "upper_pct"
     return AWAIT_GRID_UPPER_PCT
-
 
 async def _recv_grid_upper_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
         return ConversationHandler.END
-    text = (update.message.text or "").strip().replace(",", ".")
     try:
-        pct = float(text)
+        pct = float((update.message.text or "").strip().replace(",", "."))
         assert 0.5 <= pct <= 50
     except (ValueError, AssertionError):
-        await update.message.reply_text(
-            "❌ أدخل رقماً بين 0.5 و 50 (مثال: `3`)",
-            parse_mode=ParseMode.MARKDOWN,
-        )
+        await update.message.reply_text("❌ أدخل رقماً بين 0.5 و 50", parse_mode=ParseMode.MARKDOWN)
         return AWAIT_GRID_UPPER_PCT
-
     ctx.user_data["grid_pending_upper_pct"] = pct
     pair = ctx.user_data.get("grid_pending_pair", "")
     await update.message.reply_text(
-        f"📉 *نسبة الخروج السفلي — {pair}*\n\n"
-        "كم % تحت السعر الحالي تريد قبل نقل الشبكة للأسفل؟\n"
-        "مثال: `3` يعني لو السعر انخفض 3% تحت الحد السفلي للشبكة\n\n"
-        "_النطاق المسموح: 0.5 إلى 50_",
+        f"📉 *نسبة الخروج السفلي — {pair}*\n\nكم % تحت السعر قبل نقل الشبكة؟ (0.5–50)\nمثال: `3`",
         parse_mode=ParseMode.MARKDOWN,
     )
-    ctx.user_data["grid_step"] = "lower_pct"
     return AWAIT_GRID_LOWER_PCT
-
 
 async def _recv_grid_lower_pct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not _authorized(update):
         return ConversationHandler.END
-    text = (update.message.text or "").strip().replace(",", ".")
     try:
-        pct = float(text)
+        pct = float((update.message.text or "").strip().replace(",", "."))
         assert 0.5 <= pct <= 50
     except (ValueError, AssertionError):
-        await update.message.reply_text(
-            "❌ أدخل رقماً بين 0.5 و 50 (مثال: `3`)",
-            parse_mode=ParseMode.MARKDOWN,
-        )
+        await update.message.reply_text("❌ أدخل رقماً بين 0.5 و 50", parse_mode=ParseMode.MARKDOWN)
         return AWAIT_GRID_LOWER_PCT
-
     ctx.user_data["grid_pending_lower_pct"] = pct
     pair      = ctx.user_data.get("grid_pending_pair", "")
     amount    = ctx.user_data.get("grid_pending_amount", 0)
     count     = ctx.user_data.get("grid_pending_count", 3)
     upper_pct = ctx.user_data.get("grid_pending_upper_pct", pct)
-    # Launch directly with medium risk — no need to ask
-    risk = "medium"
-    await update.message.reply_text(
-        f"⏳ جاري تشغيل شبكة `{pair}`...",
-        parse_mode=ParseMode.MARKDOWN,
-    )
+    await update.message.reply_text(f"⏳ جاري تشغيل شبكة `{pair}`...", parse_mode=ParseMode.MARKDOWN)
     engine = ctx.bot_data.get("engine")
     if not engine:
         await update.message.reply_text("❌ محرك الشبكة غير متاح.")
         return ConversationHandler.END
     try:
-        await engine.start(
-            symbol=pair, total_investment=amount, risk=risk,
-            num_grids=count, upper_pct=upper_pct, lower_pct=pct,
-        )
-        ctx.user_data["grid_last_pair"]       = pair
-        ctx.user_data["grid_last_amount"]     = amount
-        ctx.user_data["grid_last_risk"]       = risk
-        ctx.user_data["grid_last_count"]      = count
-        ctx.user_data["grid_last_upper_pct"]  = upper_pct
-        ctx.user_data["grid_last_lower_pct"]  = pct
+        await engine.start(symbol=pair, total_investment=amount, risk="medium",
+            num_grids=count, upper_pct=upper_pct, lower_pct=pct)
         await update.message.reply_text(
             f"✅ *شبكة مُشغَّلة بنجاح*\n\n"
-            f"🪙 الزوج:       `{pair}`\n"
-            f"💵 الاستثمار:   `{amount:.0f} USDT`\n"
-            f"🔢 الأوامر:     `{count}` شراء + `{count}` بيع\n"
-            f"📈 حد علوي:    `+{upper_pct}%`  |  📉 حد سفلي: `-{pct}%`\n\n"
-            "─────────────────────────\n"
-            "البوت يراقب السوق ويُنفّذ الأوامر تلقائياً.",
-            reply_markup=_kb_main(),
-            parse_mode=ParseMode.MARKDOWN,
+            f"🪙 `{pair}` | 💵 `{amount:.0f} USDT` | 🔢 `{count}+{count}` أوامر\n"
+            f"📈 `+{upper_pct}%` | 📉 `-{pct}%`\n\n"
+            "البوت يراقب السوق تلقائياً.",
+            reply_markup=_kb_main(), parse_mode=ParseMode.MARKDOWN,
         )
     except Exception as exc:
-        await update.message.reply_text(f"❌ فشل تشغيل الشبكة: `{exc}`", parse_mode=ParseMode.MARKDOWN)
+        await update.message.reply_text(f"❌ فشل: `{exc}`", parse_mode=ParseMode.MARKDOWN)
     return ConversationHandler.END
 
-
-
-
-
-# ── Adjust investment ──────────────────────────────────────────────────────────
-
 def _kb_adjust_inv(symbol: str, current: float, usdt_free: float) -> InlineKeyboardMarkup:
-    """Quick-action buttons for investment adjustment."""
-    add10  = round(current * 0.10, 2)
-    add25  = round(current * 0.25, 2)
-    cut25  = round(current * 0.75, 2)   # reduce by 25%
-    cut50  = round(current * 0.50, 2)   # reduce by 50%
+    add10 = round(current * 0.10, 2)
+    add25 = round(current * 0.25, 2)
+    cut25 = round(current * 0.75, 2)
+    cut50 = round(current * 0.50, 2)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"➕ +10%  (+{add10:.0f}$)",  callback_data=f"adjinv:{symbol}:set:{current + add10:.2f}"),
-         InlineKeyboardButton(f"➕ +25%  (+{add25:.0f}$)",  callback_data=f"adjinv:{symbol}:set:{current + add25:.2f}")],
-        [InlineKeyboardButton(f"➖ -25%  (-{add25:.0f}$)",  callback_data=f"adjinv:{symbol}:set:{cut25:.2f}"),
-         InlineKeyboardButton(f"➖ -50%  (-{cut50:.0f}$)",  callback_data=f"adjinv:{symbol}:set:{cut50:.2f}")],
-        [InlineKeyboardButton(f"💰 رصيد كامل  ({usdt_free:.0f}$)", callback_data=f"adjinv:{symbol}:set:{usdt_free:.2f}")],
-        [InlineKeyboardButton("✏️ مبلغ مخصص",  callback_data=f"adjinv:{symbol}:custom"),
-         InlineKeyboardButton("🔙 رجوع",        callback_data=f"detail_{symbol}")],
+        [InlineKeyboardButton(f"➕ +10% (+{add10:.0f}$)", callback_data=f"adjinv:{symbol}:set:{current+add10:.2f}"),
+         InlineKeyboardButton(f"➕ +25% (+{add25:.0f}$)", callback_data=f"adjinv:{symbol}:set:{current+add25:.2f}")],
+        [InlineKeyboardButton(f"➖ -25% (-{add25:.0f}$)", callback_data=f"adjinv:{symbol}:set:{cut25:.2f}"),
+         InlineKeyboardButton(f"➖ -50% (-{cut50:.0f}$)", callback_data=f"adjinv:{symbol}:set:{cut50:.2f}")],
+        [InlineKeyboardButton(f"💰 رصيد كامل ({usdt_free:.0f}$)", callback_data=f"adjinv:{symbol}:set:{usdt_free:.2f}")],
+        [InlineKeyboardButton("✏️ مبلغ مخصص", callback_data=f"adjinv:{symbol}:custom"),
+         InlineKeyboardButton("🔙 رجوع", callback_data=f"detail_{symbol}")],
     ])
 
-
 async def _show_adjust_inv(query, ctx, symbol: str) -> None:
-    """Show the investment adjustment screen for a running grid."""
     engine = ctx.bot_data.get("engine")
     client = ctx.bot_data.get("client")
     state  = engine.get_state(symbol) if engine else None
@@ -431,279 +383,102 @@ async def _show_adjust_inv(query, ctx, symbol: str) -> None:
         usdt_free = await client.get_balance("USDT") if client else 0.0
     except Exception:
         usdt_free = 0.0
-    current = state.total_investment
-    await _edit(
-        query,
+    await _edit(query,
         f"💰 *تعديل الاستثمار — `{symbol}`*\n\n"
-        f"📊 الاستثمار الحالي:  `{current:.2f} USDT`\n"
-        f"🏦 الرصيد المتاح:     `{usdt_free:.2f} USDT`\n\n"
-        f"─────────────────────────\n"
-        f"اختر نسبة أو أدخل مبلغاً مخصصاً:",
-        _kb_adjust_inv(symbol, current, usdt_free),
+        f"📊 الحالي: `{state.total_investment:.2f} USDT` | 🏦 المتاح: `{usdt_free:.2f} USDT`\n\n"
+        "اختر نسبة أو أدخل مبلغاً:",
+        _kb_adjust_inv(symbol, state.total_investment, usdt_free),
     )
 
-
 async def _cb_adjinv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
-    """Handle adjinv:SYMBOL:set:AMOUNT  and  adjinv:SYMBOL:custom callbacks."""
     query = update.callback_query
     await query.answer()
-    parts  = query.data.split(":", 3)   # adjinv : symbol : action : [value]
+    parts  = query.data.split(":")
     symbol = parts[1]
-    action = parts[2]
-
+    action = parts[2] if len(parts) > 2 else ""
+    if action == "show":
+        await _show_adjust_inv(query, ctx, symbol)
+        return None
     if action == "custom":
-        ctx.user_data["adjinv_symbol"] = symbol
-        await _edit(
-            query,
-            f"✏️ *مبلغ مخصص — `{symbol}`*\n\n"
-            f"أرسل المبلغ الجديد بـ USDT:\n"
-            f"• رقم موجب = الاستثمار الكلي الجديد\n"
-            f"• مثال: `300` يعني الشبكة ستعمل بـ 300 USDT\n\n"
-            f"_الحد الأدنى: 10 USDT_",
+        await _edit(query,
+            f"✏️ *مبلغ مخصص — `{symbol}`*\n\nأرسل المبلغ الجديد بـ USDT:",
             _kb_back(),
         )
+        ctx.user_data["adjinv_symbol"] = symbol
         return AWAIT_ADJUST_INV
-
-    # action == "set"
-    new_inv = float(parts[3])
-    await _do_adjust(query, ctx, symbol, new_inv)
+    if action == "set" and len(parts) > 3:
+        try:
+            new_amount = float(parts[3])
+        except ValueError:
+            await query.answer("قيمة غير صالحة.", show_alert=True)
+            return None
+        engine = ctx.bot_data.get("engine")
+        if not engine:
+            await query.answer("محرك الشبكة غير متاح.", show_alert=True)
+            return None
+        try:
+            await engine.adjust_investment(symbol, new_amount)
+            await _edit(query,
+                f"✅ *تم تعديل الاستثمار*\n\n🪙 `{symbol}` | 💵 `{new_amount:.2f} USDT`",
+                _kb_main(),
+            )
+        except Exception as exc:
+            await _edit(query, f"❌ خطأ: `{exc}`", _kb_back())
     return None
 
-
 async def _recv_adjust_inv(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    """Receive free-text investment amount for custom adjustment."""
     if not _authorized(update):
         return ConversationHandler.END
-    text = (update.message.text or "").strip().replace(",", ".")
-    try:
-        new_inv = float(text)
-        assert new_inv >= 10
-    except (ValueError, AssertionError):
-        await update.message.reply_text(
-            "❌ أدخل رقماً موجباً لا يقل عن 10 USDT (مثال: `200`)",
-            parse_mode=ParseMode.MARKDOWN,
-        )
-        return AWAIT_ADJUST_INV
-
     symbol = ctx.user_data.get("adjinv_symbol", "")
-    if not symbol:
-        return ConversationHandler.END
-
+    try:
+        new_amount = float((update.message.text or "").strip())
+        assert new_amount > 0
+    except (ValueError, AssertionError):
+        await update.message.reply_text("❌ أدخل رقماً موجباً.", parse_mode=ParseMode.MARKDOWN)
+        return AWAIT_ADJUST_INV
     engine = ctx.bot_data.get("engine")
     if not engine:
         await update.message.reply_text("❌ محرك الشبكة غير متاح.")
         return ConversationHandler.END
-
-    await update.message.reply_text(
-        f"⏳ جاري تعديل رصيد `{symbol}` إلى `{new_inv:.2f}` USDT…",
-        parse_mode=ParseMode.MARKDOWN,
-    )
     try:
-        result = await engine.adjust_investment(symbol, new_inv)
-        action_ar = {"increased": "زيادة ✅", "decreased": "تخفيض ✅", "unchanged": "بدون تغيير"}.get(result["action"], "")
-        diff_sign = "+" if result["diff_usdt"] >= 0 else ""
+        await engine.adjust_investment(symbol, new_amount)
         await update.message.reply_text(
-            f"✅ *تم تعديل رصيد `{symbol}`*\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"📊 القديم: `{result['old_investment']:.2f}` USDT\n"
-            f"📊 الجديد: `{result['new_investment']:.2f}` USDT\n"
-            f"💱 الفرق: `{diff_sign}{result['diff_usdt']:.2f}` USDT\n"
-            f"🔄 الإجراء: {action_ar}\n"
-            f"💵 السعر: `{result['price']:.4f}`\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"تمت إعادة بناء الشبكة بالميزانية الجديدة.",
-            parse_mode=ParseMode.MARKDOWN,
+            f"✅ *تم تعديل الاستثمار*\n\n🪙 `{symbol}` | 💵 `{new_amount:.2f} USDT`",
+            reply_markup=_kb_main(), parse_mode=ParseMode.MARKDOWN,
         )
     except Exception as exc:
-        await update.message.reply_text(f"❌ فشل التعديل: `{exc}`", parse_mode=ParseMode.MARKDOWN)
+        await update.message.reply_text(f"❌ خطأ: `{exc}`", parse_mode=ParseMode.MARKDOWN)
     return ConversationHandler.END
 
-
-async def _do_adjust(query, ctx, symbol: str, new_inv: float) -> None:
-    """Execute investment adjustment from a button press."""
-    engine = ctx.bot_data.get("engine")
-    if not engine:
-        await query.answer("محرك الشبكة غير متاح.", show_alert=True)
-        return
-    await _edit(query, f"⏳ جاري تعديل رصيد `{symbol}` إلى `{new_inv:.2f}` USDT…", _kb_back())
-    try:
-        result  = await engine.adjust_investment(symbol, new_inv)
-        action_ar = {"increased": "زيادة ✅", "decreased": "تخفيض ✅", "unchanged": "بدون تغيير"}.get(result["action"], "")
-        diff_sign = "+" if result["diff_usdt"] >= 0 else ""
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💰 تعديل مرة أخرى", callback_data=f"adjinv_show:{symbol}"),
-             InlineKeyboardButton("📊 تفاصيل",          callback_data=f"detail_{symbol}")],
-            [InlineKeyboardButton("🏠 القائمة",          callback_data="menu:back")],
-        ])
-        await _edit(
-            query,
-            f"✅ *تم تعديل رصيد `{symbol}`*\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"📊 القديم: `{result['old_investment']:.2f}` USDT\n"
-            f"📊 الجديد: `{result['new_investment']:.2f}` USDT\n"
-            f"💱 الفرق: `{diff_sign}{result['diff_usdt']:.2f}` USDT\n"
-            f"🔄 الإجراء: {action_ar}\n"
-            f"💵 السعر: `{result['price']:.4f}`\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"تمت إعادة بناء الشبكة بالميزانية الجديدة.",
-            kb,
-        )
-    except Exception as exc:
-        await _edit(query, f"❌ فشل التعديل: `{exc}`", _kb_back())
-
-
-# ── status helper ──────────────────────────────────────────────────────────────
-
-async def _show_status(query, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    engine = ctx.bot_data.get("engine")
-    client = ctx.bot_data.get("client")
-
-    lines = [
-        "📊 *لوحة حالة الشبكات*",
-        "━━━━━━━━━━━━━━━━━━━━",
-    ]
-
-    if engine:
-        active_symbols = engine.active_symbols()
-        if active_symbols:
-            lines.append(f"🟢 *{len(active_symbols)} شبكة نشطة*\n")
-            for sym in active_symbols:
-                try:
-                    state  = engine.get_state(sym)
-                    price  = await client.get_current_price(sym) if client else 0.0
-                    report = engine.calc_profit_report(state, price) if state else {}
-                    pnl    = report.get("realized_pnl", 0)
-                    upnl   = report.get("unrealised_pnl", 0)
-                    held   = report.get("held_qty", 0)
-                    sells  = report.get("sell_count", 0)
-                    opens  = report.get("open_orders", 0)
-                    pnl_icon = "📈" if pnl >= 0 else "📉"
-                    pending = " ⏳" if (state and state._pending_rebuild) else ""
-                    lines.append(
-                        f"🔹 *{sym}*{pending}\n"
-                        f"  {pnl_icon} محقق: `{pnl:+.4f}` | غير محقق: `{upnl:+.4f}`\n"
-                        f"  🪙 كمية: `{held:.4f}` | ✅ بيع: `{sells}` | 🔓 مفتوح: `{opens}`"
-                    )
-                except Exception:
-                    lines.append(f"🔹 *{sym}*")
-        else:
-            lines.append("⚪ لا توجد شبكات نشطة حالياً")
-    else:
-        lines.append("❌ محرك الشبكة غير متاح")
-
-    lines.append("\n━━━━━━━━━━━━━━━━━━━━")
-
-    symbols = engine.active_symbols() if engine else []
-    detail_rows = [[InlineKeyboardButton(f"🔍 {s}", callback_data=f"detail_{s}")] for s in symbols]
-    kb = InlineKeyboardMarkup(
-        detail_rows + [
-            [InlineKeyboardButton("🔄 تحديث",          callback_data="menu:status"),
-             InlineKeyboardButton("🏠 القائمة",         callback_data="menu:back")],
-        ]
-    )
-    await _edit(query, "\n".join(lines), kb)
-
-
-# ── Help Menu ──────────────────────────────────────────────────────────────────
-
-_HELP_TOPICS = {
-    "grid": (
-        "🚀 *شبكة Grid — كيف تشتغل؟*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "البوت يضع أوامر شراء وبيع على مستويات سعرية متعددة.\n\n"
-        "📌 *الخطوات:*\n"
-        "1️⃣ اضغط *شبكة جديدة* واختر العملة\n"
-        "2️⃣ حدد مبلغ الاستثمار بـ USDT\n"
-        "3️⃣ اختر عدد الشبكات (كل جانب)\n"
-        "4️⃣ حدد نسبة الخروج العلوي والسفلي\n"
-        "5️⃣ اختر مستوى المخاطرة\n\n"
-        "✅ البوت يعيد بناء الشبكة تلقائياً عند كسر الحدود."
-    ),
-    "status": (
-        "📊 *حالة الشبكات — شرح الأرقام*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "📈 *محقق* — الربح الفعلي من صفقات البيع المكتملة\n"
-        "📉 *غير محقق* — الفرق بين سعر الشراء والسعر الحالي\n"
-        "🪙 *الكمية* — ما تحتفظ به البوت حالياً\n"
-        "✅ *بيع* — عدد صفقات البيع المنفذة\n"
-        "🔓 *مفتوح* — عدد الأوامر المعلقة في السوق\n"
-        "⏳ — الشبكة في انتظار إعادة البناء"
-    ),
-    "upgrade": (
-        "🔄 *ترقية الشبكات — متى تستخدمها؟*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "الترقية تلغي الأوامر القديمة وتعيد بناء الشبكة حول السعر الحالي.\n\n"
-        "📌 *استخدمها عندما:*\n"
-        "• تحرك السعر بعيداً عن نطاق الشبكة\n"
-        "• تريد تحديث المستويات بعد تغير السوق\n"
-        "• الشبكة توقفت عن التداول\n\n"
-        "⚠️ *تنبيه:* الترقية تبيع الكميات المحتجزة بسعر السوق."
-    ),
-    "risk": (
-        "⚖️ *مستويات المخاطرة — الفرق بينها*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "🟢 *منخفض* — فوارق شبكة أوسع، أوامر أقل، مناسب للسوق الهادئ\n"
-        "🟡 *متوسط* — توازن بين الفوارق وعدد الأوامر\n"
-        "🔴 *مرتفع* — فوارق ضيقة، أوامر أكثر، مناسب للسوق المتذبذب\n\n"
-        "💡 *نصيحة:* ابدأ بـ *متوسط* إذا كنت جديداً."
-    ),
-    "commands": (
-        "⌨️ *الأوامر المتاحة*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "`/menu` — القائمة التفاعلية الرئيسية\n"
-        "`/list` — عرض الشبكات النشطة\n"
-        "`/status BTCUSDT` — تفاصيل شبكة محددة\n"
-        "`/stop BTCUSDT` — إيقاف شبكة\n"
-        "`/upgrade` — ترقية جميع الشبكات\n"
-        "`/start_ai BTCUSDT 500 medium` — تشغيل شبكة سريع\n"
-        "`/help` — هذه المساعدة"
-    ),
-}
-
-def _kb_help_main() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 شبكة Grid",        callback_data="help:grid"),
-         InlineKeyboardButton("📊 فهم الأرقام",      callback_data="help:status")],
-        [InlineKeyboardButton("🔄 الترقية",          callback_data="help:upgrade"),
-         InlineKeyboardButton("⚖️ مستويات المخاطرة", callback_data="help:risk")],
-        [InlineKeyboardButton("⌨️ الأوامر",          callback_data="help:commands")],
-        [InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data="menu:back")],
-    ])
-
-def _kb_help_back() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔙 رجوع للمساعدة", callback_data="help:main"),
-         InlineKeyboardButton("🏠 القائمة",        callback_data="menu:back")],
-    ])
-
-async def _cb_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+async def _cb_detail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
-    topic = query.data.split(":", 1)[1]
-
-    if topic == "main":
-        await _edit(query,
-            "❓ *مركز المساعدة*\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "اختر الموضوع اللي تريد تعرف عنه:",
-            _kb_help_main(),
-        )
+    symbol = query.data.replace("detail_", "", 1)
+    engine = ctx.bot_data.get("engine")
+    state  = engine.get_state(symbol) if engine else None
+    if not state:
+        await query.answer("الشبكة غير نشطة.", show_alert=True)
         return
+    pnl_icon = "📈" if (state.realized_pnl or 0) >= 0 else "📉"
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("💰 تعديل الاستثمار", callback_data=f"adjinv:{symbol}:show")],
+        [InlineKeyboardButton(f"🛑 إيقاف {symbol}", callback_data=f"gridstop:{symbol}")],
+        [InlineKeyboardButton("🔙 رجوع",            callback_data="menu:manage")],
+    ])
+    await _edit(query,
+        f"⚙️ *تفاصيل الشبكة — `{symbol}`*\n\n"
+        f"💵 الاستثمار: `{state.total_investment:.2f} USDT`\n"
+        f"{pnl_icon} الربح: `{state.realized_pnl:+.4f} USDT`\n"
+        f"📊 الصفقات: `{state.trade_count}` | 💲 سعر الدخول: `{state.initial_price:.4f}`",
+        kb,
+    )
 
-    text = _HELP_TOPICS.get(topic)
-    if text:
-        await _edit(query, text, _kb_help_back())
-
-
-
-
-# ── Registration ───────────────────────────────────────────────────────────────
-
-def register_menu_handlers(app: Application) -> None:
+def build_menu_handlers() -> list:
     conv = ConversationHandler(
         entry_points=[
-            CallbackQueryHandler(_cb_menu, pattern=r"^menu:grid$"),
-            CallbackQueryHandler(_cb_grid, pattern=r"^grid:(new|custom|[A-Z]+/USDT)$"),
+            CommandHandler("menu", cmd_menu),
+            CallbackQueryHandler(_cb_menu,     pattern=r"^menu:"),
+            CallbackQueryHandler(_cb_ai_token, pattern=r"^ai_token:"),
         ],
         states={
             AWAIT_GRID_PAIR:      [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_grid_pair)],
@@ -712,24 +487,15 @@ def register_menu_handlers(app: Application) -> None:
             AWAIT_GRID_UPPER_PCT: [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_grid_upper_pct)],
             AWAIT_GRID_LOWER_PCT: [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_grid_lower_pct)],
             AWAIT_ADJUST_INV:     [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_adjust_inv)],
+            AWAIT_AI_TOKEN:       [MessageHandler(filters.TEXT & ~filters.COMMAND, _recv_ai_token)],
         },
-        fallbacks=[
-            CommandHandler("menu", cmd_menu),
-            CallbackQueryHandler(_cb_menu, pattern=r"^menu:"),
-        ],
+        fallbacks=[CommandHandler("menu", cmd_menu)],
         per_message=False,
     )
-
-    app.add_handler(CommandHandler("menu", cmd_menu))
-    app.add_handler(conv)
-    app.add_handler(CallbackQueryHandler(_cb_menu,     pattern=r"^menu:"))
-    app.add_handler(CallbackQueryHandler(_cb_grid,     pattern=r"^grid:"))
-    app.add_handler(CallbackQueryHandler(_cb_gridstop, pattern=r"^gridstop:"))
-    app.add_handler(CallbackQueryHandler(_cb_adjinv,   pattern=r"^adjinv:"))
-    app.add_handler(CallbackQueryHandler(
-        lambda u, c: _show_adjust_inv(u.callback_query, c, u.callback_query.data.split(":", 1)[1]),
-        pattern=r"^adjinv_show:",
-    ))
-    app.add_handler(CallbackQueryHandler(_cb_help, pattern=r"^help:"))
-
-    logger.info("Grid + Help menu handlers registered")
+    return [
+        conv,
+        CallbackQueryHandler(_cb_gridstop, pattern=r"^gridstop:"),
+        CallbackQueryHandler(_cb_adjinv,   pattern=r"^adjinv:"),
+        CallbackQueryHandler(_cb_detail,   pattern=r"^detail_"),
+        CallbackQueryHandler(_cb_ai_token, pattern=r"^ai_token:"),
+    ]
