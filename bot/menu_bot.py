@@ -18,7 +18,7 @@ from telegram.ext import (
 )
 
 from config.settings import ALLOWED_USER_IDS
-from bot.ai_analysis import scan_accumulation
+from bot.ai_analysis import scan_accumulation, scan_downtrend_1h
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +69,11 @@ def _main_menu_text(ctx=None) -> str:
 
 def _kb_main() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 شبكة جديدة",      callback_data="menu:grid"),
-         InlineKeyboardButton("📊 إدارة الشبكات",    callback_data="menu:manage")],
-        [InlineKeyboardButton("💼 المحافظ الذكية",    callback_data="portfolio:home")],
-        [InlineKeyboardButton("📡 مسح التراكم الذكي", callback_data="menu:scan")],
+        [InlineKeyboardButton("🚀 شبكة جديدة",         callback_data="menu:grid"),
+         InlineKeyboardButton("📊 إدارة الشبكات",      callback_data="menu:manage")],
+        [InlineKeyboardButton("💼 المحافظ الذكية",      callback_data="portfolio:home")],
+        [InlineKeyboardButton("📡 مسح التراكم اليومي",  callback_data="menu:scan")],
+        [InlineKeyboardButton("⏱️ شارت هابط ١ ساعة 🔥", callback_data="menu:scan1h")],
     ])
 
 
@@ -85,6 +86,14 @@ def _kb_back() -> InlineKeyboardMarkup:
 def _kb_after_scan() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🔄 إعادة المسح",        callback_data="menu:scan")],
+        [InlineKeyboardButton("🔙 القائمة الرئيسية",   callback_data="menu:back")],
+    ])
+
+
+def _kb_after_scan1h() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 إعادة مسح ١ ساعة",   callback_data="menu:scan1h")],
+        [InlineKeyboardButton("📡 مسح التراكم اليومي", callback_data="menu:scan")],
         [InlineKeyboardButton("🔙 القائمة الرئيسية",   callback_data="menu:back")],
     ])
 
@@ -134,7 +143,7 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
     if action == "scan":
         await _edit(query,
             "📡 *جاري مسح أعلى 500 عملة...*\n\n"
-            "🔍 أبحث عن:  شارت ↓ + حجم ↑\n"
+            "🔍 أبحث عن:  شارت ↓ + حجم ↑ (يومي)\n"
             "⏳ قد يستغرق 10–15 ثانية",
             _kb_back(),
         )
@@ -149,6 +158,30 @@ async def _cb_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Optional[i
             logger.error("scan error: %s", exc)
             await query.message.reply_text(
                 f"❌ خطأ في المسح: `{exc}`",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=_kb_back(),
+            )
+        return ConversationHandler.END
+
+    if action == "scan1h":
+        await _edit(query,
+            "⏱️ *مسح فريم ١ ساعة...*\n\n"
+            "🔍 أبحث عن:  شارت هابط + فوليو عالي حقيقي\n"
+            "📊 يحلّل: EMA20 · انحدار السعر · قمم هابطة · حجم ساعي\n"
+            "⏳ قد يستغرق 15–25 ثانية",
+            _kb_back(),
+        )
+        try:
+            report = await scan_downtrend_1h(top_n=12)
+            await query.message.reply_text(
+                report,
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=_kb_after_scan1h(),
+            )
+        except Exception as exc:
+            logger.error("scan1h error: %s", exc)
+            await query.message.reply_text(
+                f"❌ خطأ في مسح ١ ساعة: `{exc}`",
                 parse_mode=ParseMode.MARKDOWN,
                 reply_markup=_kb_back(),
             )
