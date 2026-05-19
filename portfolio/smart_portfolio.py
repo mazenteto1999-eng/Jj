@@ -16,6 +16,7 @@ recommended  : load a pre-built allocation from config.json.
 manual       : user defines assets and percentages interactively.
 """
 
+import math
 import json
 import logging
 import os
@@ -53,6 +54,7 @@ TIMED_FREQUENCY_MINUTES: dict[str, int] = {
     "monthly": 43200,
 }
 VALID_ALLOCATION_MODES = {"ai_balance", "equal", "market_cap"}
+_MIN_ORDER = 2.0   # الحد الأدنى لأمر MEXC بالـ USDT
 MIN_ASSETS = 1
 MAX_ASSETS = 20
 
@@ -493,20 +495,37 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
         else:
             details.append(entry)
 
-    # ── Sells first ──────────────────────────────────────────────────────
+    # ── Sells first — بيع الزيادة مع ضمان $2 الحد الأدنى لـ MEXC ────────
     for s in sells:
         sym, entry = s["sym"], s["entry"]
         if sym == "USDT":
             details.append(entry)
             continue
-        prec = lot_prec.get(sym, 8)
-        qty = round(s["diff"] / s["price"], prec)
-        log.info("%sSELL %.8f %s (~%.2f$)", "[PAPER] " if paper else "", qty, sym, s["diff"])
+        price = s["price"]
+        prec  = lot_prec.get(sym, 8)
+        if price <= 0:
+            entry["action"] = "SKIP_ZERO_PRICE"
+            details.append(entry)
+            continue
+
+        qty = round(s["diff"] / price, prec)
+
+        # بعد التقريب قد تصبح قيمة القيمة أقل من $2 — رفع الكمية للحد الأدنى
+        sell_value = qty * price
+        if sell_value < _MIN_ORDER:
+            min_qty = math.ceil(_MIN_ORDER / price * 10**prec) / 10**prec
+            qty     = min(min_qty, actuals[sym]["balance"])
+            if qty * price < _MIN_ORDER:
+                log.info("%s SELL value %.4f$ < min %.1f$ — skipping", sym, qty*price, _MIN_ORDER)
+                entry["action"] = "SKIP_MIN"
+                details.append(entry)
+                continue
+
+        log.info("%sSELL %.8f %s (~%.2f$)", "[PAPER] " if paper else "", qty, sym, qty * price)
         entry["action"] = "PAPER_SELL" if paper else "SELL"
         if not paper:
             try:
-                resp = client.place_market_sell(f"{sym}USDT", qty,
-                                                qty_precision=lot_prec.get(sym, 8))
+                resp = client.place_market_sell(f"{sym}USDT", qty, qty_precision=prec)
                 log.info("Sell OK: %s", resp)
             except Exception as e:
                 log.error("Sell failed %s: %s", sym, e)
@@ -580,6 +599,12 @@ def execute_rebalance(client: MEXCClient, cfg: dict,
         for a in assets_cfg
     ], portfolio_id=portfolio_id)
 
+    # ── تحديث الميزانية تلقائياً إذا نمت المحفظة بأكثر من 5% ────────────
+    # هذا يضمن أن البوت يدير الثروة الفعلية وليس الميزانية القديمة فقط.
+    if budget_usdt > 0 and live_total > budget_usdt * 1.05:
+        new_budget = round(live_total, 2)
+        cfg["portfolio"]["total_usdt"] = new_budget
+        log.info("Budget auto-grown: %.2f → %.2f USDT", budget_usdt, new_budget)
     cfg["last_rebalance"] = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
     save_config(cfg)
 
