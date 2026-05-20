@@ -3,7 +3,6 @@ Entry point. Validates env, initialises DB + MEXC client, wires the
 GridEngine to the Telegram bot, then starts long-polling.
 
 Portfolio management is embedded in the same bot via portfolio_bridge.
-15m RSI Divergence Monitor is wired in via DivergenceMonitor.
 """
 import logging
 
@@ -20,7 +19,6 @@ from bot.telegram_bot import (
     notify_error,
     notify_balance_drift,
 )
-from bot.divergence_monitor import init_monitor
 from utils.db_manager import (
     init_db, close_db,
     get_all_active_grids,
@@ -95,16 +93,6 @@ async def _on_startup(application) -> None:
         await _upgrade_existing_grids(engine)
         upgraded = recovered
 
-    # ── Wire 15m RSI Divergence Monitor ───────────────────────────────────
-    monitor = application.bot_data.get("div_monitor")
-    if monitor is None:
-        async def _div_notify(text: str) -> None:
-            await send_notification(text, application=application)
-
-        monitor = init_monitor(_div_notify)
-        application.bot_data["div_monitor"] = monitor
-        logger.info("DivergenceMonitor initialised (not started — use /div15)")
-
     status = "🟢 جاهز" if not failed else f"⚠️ جاهز مع `{failed}` خطأ"
     await send_notification(
         f"🤖 *AI Grid Bot — تم التشغيل*\n"
@@ -114,7 +102,7 @@ async def _on_startup(application) -> None:
         f"❌ فشلت:   `{failed}`\n"
         f"─────────────────────────\n"
         f"📡 الحالة: {status}\n"
-        f"اكتب /menu للقائمة · /div15 للدايفرجنس\n",
+        f"اكتب /menu للقائمة\n",
         application=application,
     )
     logger.info("Startup complete. Grids=%d", recovered)
@@ -124,12 +112,6 @@ async def _on_shutdown(application) -> None:
     logger.info("Shutting down...")
     engine: GridEngine = application.bot_data["engine"]
     client: MexcClient = application.bot_data["client"]
-
-    # Stop divergence monitor if running
-    monitor = application.bot_data.get("div_monitor")
-    if monitor and monitor.is_running:
-        await monitor.stop()
-        logger.info("DivergenceMonitor stopped on shutdown")
 
     for symbol in list(engine.active_symbols()):
         try:
