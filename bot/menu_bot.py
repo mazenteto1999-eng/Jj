@@ -374,7 +374,7 @@ async def _cb_detail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     engine = ctx.bot_data.get("engine")
     state  = engine.get_state(symbol) if engine else None
     if not state:
-        await query.answer("الشبكة غير نشطة.", show_alert=True)
+        await query.message.reply_text("❌ الشبكة غير نشطة.", parse_mode="Markdown")
         return
     pnl_icon = "📈" if (state.realized_pnl or 0) >= 0 else "📉"
     kb = InlineKeyboardMarkup([
@@ -386,7 +386,7 @@ async def _cb_detail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"⚙️ *تفاصيل الشبكة — `{symbol}`*\n\n"
         f"💵 الاستثمار: `{state.total_investment:.2f} USDT`\n"
         f"{pnl_icon} الربح: `{state.realized_pnl:+.4f} USDT`\n"
-        f"📊 الصفقات: `{state.trade_count}` | 💲 سعر الدخول: `{state.initial_price:.4f}`",
+        f"📊 الصفقات: `{getattr(state, 'sell_count', 0)}` | 💲 متوسط شراء: `{getattr(state, 'avg_buy_price', 0.0):.6f}`",
         kb,
     )
 
